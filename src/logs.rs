@@ -2,7 +2,7 @@
 use crate::{AppWindow, LogEntry, LogSource, LogState, docker};
 use chrono::{DateTime, Local};
 use regex::Regex;
-use slint::{Color, ComponentHandle, Model, VecModel};
+use slint::{ComponentHandle, Model, VecModel};
 use std::fmt::Write as _;
 use std::io::{self, Write as _};
 use std::path::Path;
@@ -12,10 +12,6 @@ use std::sync::{
     atomic::{AtomicUsize, Ordering},
 };
 use std::thread;
-
-const COLORS: [u32; 7] = [
-    0x66d6ff, 0xbdabff, 0x64e1b4, 0xffa689, 0xf3c679, 0xf4a9e5, 0x8faeff,
-];
 
 // Use only an explicit level, never the stream as a severity guess. Split off
 // standalone prefixes for display and keep the exact bytes for search/export.
@@ -166,11 +162,9 @@ pub fn refresh(ui: &AppWindow, containers: &[docker::Container], only_id: &str) 
     containers.sort_by_key(|c| &c.name);
     let sources: Vec<_> = containers
         .iter()
-        .enumerate()
-        .map(|(i, c)| LogSource {
+        .map(|c| LogSource {
             name: c.name.as_str().into(),
             id: c.id.as_str().into(),
-            tint: Color::from_argb_encoded(0xff000000 | COLORS[i % COLORS.len()]),
             selected: all || previous.iter().any(|item| item.selected && item.id == c.id),
         })
         .collect();
@@ -186,6 +180,7 @@ pub fn deactivate(ui: &AppWindow) {
     let logs = ui.global::<LogState>();
     if logs.get_active() {
         logs.set_active(false);
+        logs.set_global_tools(false);
         logs.invoke_fetch(true);
     }
 }
@@ -239,7 +234,7 @@ fn fetch(ui: &AppWindow, reset: bool, requests: Arc<AtomicUsize>) {
         .get_sources()
         .iter()
         .filter(|s| s.selected)
-        .map(|s| (s.id.to_string(), s.name.to_string(), s.tint))
+        .map(|s| (s.id.to_string(), s.name.to_string()))
         .collect();
     let tail = [50, 200, 500, 1000][logs.get_tail_index() as usize];
     let since = ["", "10m", "1h", "6h", "24h"][logs.get_time_index() as usize];
@@ -257,9 +252,9 @@ fn fetch(ui: &AppWindow, reset: bool, requests: Arc<AtomicUsize>) {
             thread::scope(|scope| {
                 let workers: Vec<_> = batch
                     .iter()
-                    .map(|(id, _, _)| scope.spawn(|| session.run(|| docker::logs(id, tail, since))))
+                    .map(|(id, _)| scope.spawn(|| session.run(|| docker::logs(id, tail, since))))
                     .collect();
-                for ((_, name, color), worker) in batch.iter().zip(workers) {
+                for ((_, name), worker) in batch.iter().zip(workers) {
                     match worker.join() {
                         Ok(Ok(lines)) => {
                             for line in lines {
@@ -269,7 +264,7 @@ fn fetch(ui: &AppWindow, reset: bool, requests: Arc<AtomicUsize>) {
                                     })
                                     .unwrap_or_default();
                                 let severity = log_level(&line.message);
-                                rows.push((name.clone(), *color, line, stamp, severity));
+                                rows.push((name.clone(), line, stamp, severity));
                             }
                         }
                         Ok(Err(e)) => errors.push(format!("{name}: {e}")),
@@ -279,7 +274,7 @@ fn fetch(ui: &AppWindow, reset: bool, requests: Arc<AtomicUsize>) {
             });
         }
         // UTC timestamps from docker logs retain all nine fractional digits.
-        rows.sort_by(|a, b| a.2.timestamp.cmp(&b.2.timestamp));
+        rows.sort_by(|a, b| a.1.timestamp.cmp(&b.1.timestamp));
         let _ = weak.upgrade_in_event_loop(move |ui| {
             let logs = ui.global::<LogState>();
             if revision != requests.load(Ordering::Relaxed) {
@@ -292,9 +287,8 @@ fn fetch(ui: &AppWindow, reset: bool, requests: Arc<AtomicUsize>) {
             logs.set_error(errors.join("  ·  ").into());
             let records: Vec<_> = rows
                 .into_iter()
-                .map(|(name, tint, line, stamp, (level, end))| LogEntry {
+                .map(|(name, line, stamp, (level, end))| LogEntry {
                     source: name.into(),
-                    tint,
                     stamp: stamp.into(),
                     timestamp: line.timestamp.into(),
                     stream: line.stream.into(),

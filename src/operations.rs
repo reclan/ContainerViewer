@@ -16,6 +16,7 @@ pub fn close_detail(ui: &AppWindow) {
     v.set_tab("".into());
     v.set_body("".into());
     v.set_files(Default::default());
+    v.set_inspection(Default::default());
     v.set_maximized(false);
     if v.get_selected() == 0 {
         v.set_can_start(false);
@@ -106,6 +107,9 @@ pub fn handle(ui: &AppWindow, state: &State, action: &str, key: &str) {
             d.render(ui);
         }
         "port" => {
+            let Some((id, binding)) = key.split_once(' ') else {
+                return;
+            };
             let d = state.borrow();
             if !d.engine.endpoint.starts_with("unix:///") {
                 return;
@@ -113,11 +117,16 @@ pub fn handle(ui: &AppWindow, state: &State, action: &str, key: &str) {
             if let Some(port) = d
                 .containers
                 .iter()
-                .find(|c| c.id == key)
-                .and_then(|c| c.ports.iter().find(|p| p.protocol == "tcp"))
+                .find(|c| c.id == id && c.state == "running")
+                .and_then(|c| {
+                    c.ports
+                        .iter()
+                        .find(|p| p.public != 0 && p.protocol == "tcp" && p.binding() == binding)
+                })
             {
                 let host = match port.host.as_str() {
-                    "0.0.0.0" | "::" | "" => "127.0.0.1".to_owned(),
+                    "0.0.0.0" => "127.0.0.1".to_owned(),
+                    "::" => "[::1]".to_owned(),
                     addr if addr.contains(':') => format!("[{addr}]"),
                     addr => addr.to_string(),
                 };

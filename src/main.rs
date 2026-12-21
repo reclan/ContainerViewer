@@ -84,15 +84,22 @@ fn work<R: Send + 'static>(
     .expect("Slint event loop is unavailable");
 }
 
-fn measure(ui: &AppWindow, data: &State) {
-    if data.borrow().measuring {
+fn measure(ui: &AppWindow, state: &State) {
+    if state.borrow().measuring {
         return;
     }
-    data.borrow_mut().measuring = true;
-    let data = data.clone();
+    state.borrow_mut().measuring = true;
+    let state = state.clone();
+    let revision = stats::revision();
     work(ui, docker::stats, move |ui, result| {
-        let mut data = data.borrow_mut();
+        let mut data = state.borrow_mut();
         data.measuring = false;
+        if revision != stats::revision() {
+            // The inventory changed while a sample from an older poll was pending.
+            drop(data);
+            measure(ui, &state);
+            return;
+        }
         match result {
             Ok(items) => {
                 data.stats_error.clear();
@@ -236,10 +243,9 @@ fn sidebar_counts(ui: &AppWindow) {
             }
         },
     );
-    work(ui, docker::disk_size, |win, size| {
+    work(ui, docker::disk_reclaimable, |win, size| {
         if let Ok(size) = size {
-            win.global::<View>()
-                .set_disk_total(resources::bytes(size).into());
+            win.global::<View>().set_disk_badge(disk::badge(size));
         }
     });
 }
@@ -253,7 +259,11 @@ fn refresh(ui: &AppWindow, state: &State, force: bool) {
     if page == 5 {
         disk::refresh(ui);
     }
-    measure(ui, state);
+    // For container pages, establish lifetimes before requesting their sample.
+    let inventory = matches!(page, 0 | 2);
+    if !inventory {
+        measure(ui, state);
+    }
     let revision = {
         let mut data = state.borrow_mut();
         data.request += 1;
@@ -307,6 +317,7 @@ fn refresh(ui: &AppWindow, state: &State, force: bool) {
                     .into(),
                 );
             }
+            let previous_lifetimes = stats::revision();
             match result {
                 Ok(items) => {
                     view.set_last_sync(chrono::Local::now().format("%H:%M:%S").to_string().into());
@@ -330,6 +341,7 @@ fn refresh(ui: &AppWindow, state: &State, force: bool) {
                             if let Some(c) = v.iter().find(|c| c.id == key.as_str()) {
                                 view.set_detail(c.name.as_str().into());
                             }
+                            stats::started(&v, &mut data.stats);
                             data.containers = v;
                             if page == 2 || view.get_tab() == "Logs" {
                                 logs::refresh(ui, &data.containers, view.get_detail_key().as_str());
@@ -360,15 +372,25 @@ fn refresh(ui: &AppWindow, state: &State, force: bool) {
             }
             view.set_error(error.into());
             data.render(ui);
-            if page == 0 && !data.initial_inspector_shown && view.get_error().is_empty() {
-                data.initial_inspector_shown = true;
-                if view.get_build_count().is_empty() {
-                    sidebar_counts(ui);
-                }
-                if let Some(first) = view.get_rows().iter().find(|r| r.running && !r.group) {
-                    drop(data);
-                    operations::handle(ui, &state, "Logs", first.key.as_str());
-                }
+            if stats::revision() != previous_lifetimes && page == 0 && view.get_tab() == "Stats" {
+                stats::select(ui);
+            }
+            let initial =
+                if page == 0 && !data.initial_inspector_shown && view.get_error().is_empty() {
+                    data.initial_inspector_shown = true;
+                    if view.get_build_count().is_empty() {
+                        sidebar_counts(ui);
+                    }
+                    view.get_rows().iter().find(|r| r.running && !r.group)
+                } else {
+                    None
+                };
+            drop(data);
+            if inventory {
+                measure(ui, &state);
+            }
+            if let Some(first) = initial {
+                operations::handle(ui, &state, "Logs", first.key.as_str());
             }
         },
     );
@@ -391,6 +413,8 @@ fn navigate(ui: &AppWindow, state: &State, page: i32) {
 
 fn main() -> anyhow::Result<()> {
     let ui = AppWindow::new()?;
+    // Match the desktop file so compositors can identify the app and its icon.
+    slint::set_xdg_app_id("container-viewer")?;
     let view = ui.global::<View>();
     if let Some(p) = prefs_path()
         .and_then(|f| std::fs::read(f).ok())

@@ -105,9 +105,32 @@ component Plot inherits Rectangle {
 }
 
 export component Charts inherits Rectangle {
-    background: Theme.line;
+    in property <bool> expanded;
+    background: root.expanded ? Theme.line : Theme.panel;
     clip: true;
-    if View.charts.length == 7: ScrollView {
+    if !root.expanded && View.charts.length >= 11: HorizontalLayout {
+        padding-top: 12px; padding-left: 14px; padding-right: 14px; spacing: 14px;
+        for i in 4: Rectangle {
+            private property <Metric> metric: View.charts[7 + i];
+            min-width: 0px;
+            horizontal-stretch: 1;
+            Tooltip { text: @markdown("\{View.charts[7 + i].detail}"); }
+            Label {
+                x: 0px; y: 0px; width: parent.width; height: 15px;
+                text: parent.metric.title; font-size: 11px; color: Theme.dim;
+            }
+            Label {
+                x: 0px; y: 19px; width: parent.width; height: self.preferred-height;
+                text: parent.metric.value; font-size: i < 2 ? 18px : root.width < 950px ? 12px : 15px;
+                font-weight: 600; font-family: Theme.mono; wrap: word-wrap; max-lines: 2;
+            }
+            if i < 2: Image {
+                x: 0px; y: 48px; width: 52px; height: 16px;
+                source: parent.metric.graph; image-fit: fill;
+            }
+        }
+    }
+    if root.expanded && View.charts.length >= 7: ScrollView {
         horizontal-scrollbar-policy: always-off;
         content-width: self.visible-width;
         content-height: max(180px, self.visible-height);

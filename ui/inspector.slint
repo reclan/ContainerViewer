@@ -13,33 +13,77 @@ component PanelButton inherits Button {
 }
 
 component Files inherits Rectangle {
-    ListView {
-        horizontal-scrollbar-policy: always-off;
-        for file[i] in View.files: Rectangle {
-            height: 23px;
-            background: hit.has-hover ? Theme.hover : mod(i, 2) == 0 ? Theme.panel : Theme.alt;
+    VerticalLayout {
+        Rectangle {
+            height: 26px;
+            background: Theme.header;
             HorizontalLayout {
-                padding-left: 12px; padding-right: 12px; spacing: 8px;
+                padding-left: 8px; padding-right: 8px; spacing: 8px;
                 cross-axis-alignment: center;
-                Glyph {
-                    size: 14px; colorize: file.group ? Theme.accent : Theme.muted;
-                    source: file.group ? @image-url("icons/folder.svg") : @image-url("icons/file.svg");
-                }
+                Label { text: "Path"; font-weight: 600; font-size: 10.5px; color: Theme.muted; horizontal-stretch: 1; }
+                Rectangle { width: 1px; background: Theme.subtle; }
+                Label { text: "Permissions"; width: root.width * 0.20; font-weight: 600; font-size: 10.5px; color: Theme.muted; }
+                Rectangle { width: 1px; background: Theme.subtle; }
                 Label {
-                    text: file.name; font-size: 12px; font-family: Theme.mono;
-                    Tooltip { text: @markdown("\{file.key}"); }
-                }
-                Label { text: file.info; width: 114px; color: Theme.muted; font-size: 12px; font-family: Theme.mono; }
-                Label {
-                    text: file.extra; width: 92px; color: Theme.muted;
-                    font-size: 12px; font-family: Theme.mono; horizontal-alignment: right;
+                    text: "Size"; width: root.width * 0.23; font-weight: 600;
+                    font-size: 10.5px; color: Theme.muted; horizontal-alignment: right;
                 }
             }
-            hit := TouchArea { mouse-cursor: pointer; clicked => { View.action(file.group ? "dir" : "file",file.key); } }
+            Rectangle { height: 1px; y: parent.height - 1px; background: Theme.line; }
+        }
+        ListView {
+            vertical-stretch: 1; min-height: 0px;
+            horizontal-scrollbar-policy: always-off;
+            for file[i] in View.files: Rectangle {
+                height: 28px;
+                background: hit.has-hover ? Theme.hover : mod(i, 2) == 0 ? Theme.panel : Theme.alt;
+                HorizontalLayout {
+                    padding-left: 8px; padding-right: 8px; spacing: 8px; cross-axis-alignment: center;
+                    if file.group: Glyph { size: 13px; colorize: Theme.accent; source: @image-url("icons/folder.svg"); }
+                    Label {
+                        text: View.folder == "/" ? file.key : file.name;
+                        font-size: 12px; font-family: Theme.mono; horizontal-stretch: 1;
+                        Tooltip { text: @markdown("\{file.key}"); }
+                    }
+                    Label { text: file.info; width: root.width * 0.20 + 9px; font-size: 12px; font-family: Theme.mono; }
+                    Label {
+                        text: file.extra; width: root.width * 0.23; font-size: 12px;
+                        font-family: Theme.mono; horizontal-alignment: right;
+                    }
+                }
+                Rectangle { height: 1px; y: parent.height - 1px; background: Theme.subtle; }
+                hit := TouchArea { mouse-cursor: pointer; clicked => { View.action(file.group ? "dir" : "file",file.key); } }
+            }
         }
     }
     if View.files.length == 0: Label {
         text: "This directory is empty"; horizontal-alignment: center; color: Theme.muted;
+    }
+}
+
+component Inspection inherits Rectangle {
+    ScrollView {
+        horizontal-scrollbar-policy: always-off;
+        content-width: self.visible-width;
+        content-height: rows.preferred-height;
+        rows := VerticalLayout {
+            x: 0px; y: 0px; width: parent.visible-width; height: self.preferred-height;
+            for item in View.inspection: Rectangle {
+                height: max(26px, value.preferred-height + 11px);
+                Rectangle { x: 0px; width: 160px; background: Theme.alt; }
+                Rectangle { x: 159px; width: 1px; background: Theme.subtle; }
+                Label {
+                    x: 12px; y: 5px; width: 136px; height: 16px; text: item.name;
+                    color: Theme.muted; font-size: 11.5px; font-weight: 500;
+                }
+                value := TextInput {
+                    x: 172px; y: 5px; width: parent.width - 184px; height: self.preferred-height;
+                    text: item.info; font-family: Theme.mono; font-size: 11.5px; color: Theme.text;
+                    read-only: true; single-line: false; wrap: word-wrap; selection-background-color: Theme.accent;
+                }
+                Rectangle { height: 1px; y: parent.height - 1px; background: Theme.subtle; }
+            }
+        }
     }
 }
 
@@ -48,19 +92,52 @@ component TextPane inherits Rectangle {
     background: terminal ? (Theme.dark ? #0d1015 : #12161e) : Theme.panel;
     clip: true;
     ScrollView {
-        x: 12px; y: 5px; width: parent.width - 12px; height: parent.height - 8px;
+        x: 12px; y: 8px; width: parent.width - 12px; height: max(1px, parent.height - 12px);
         content-width: self.visible-width;
         content-height: content.preferred-height;
         content := TextInput {
             x: 0px; y: 0px; width: parent.visible-width - 12px; height: self.preferred-height;
             text: View.body; font-family: Theme.mono; font-size: 11.5px;
-            color: root.terminal ? #d9dfe8 : Theme.text; read-only: true; single-line: false;
+            color: root.terminal ? #d8dee9 : Theme.text; read-only: true; single-line: false;
             wrap: word-wrap; selection-background-color: Theme.accent;
         }
     }
 }
 
+component ExecPane inherits Rectangle {
+    background: Theme.dark ? #0d1015 : #12161e;
+    VerticalLayout {
+        TextPane { vertical-stretch: 1; min-height: 0px; }
+        Rectangle { height: 1px; background: #232a36; }
+        HorizontalLayout {
+            padding-left: 12px; height: 33px; spacing: 5px; alignment: start; cross-axis-alignment: center;
+            Glyph { source: @image-url("icons/terminal.svg"); size: 14px; colorize: #34d399; }
+            Label {
+                text: "Open shell"; color: #34d399; font-family: Theme.mono; font-size: 11.5px;
+                horizontal-stretch: 0;
+            }
+            for shell in ["sh","bash","ash","zsh","fish"]: Rectangle {
+                width: title.preferred-width + 16px; height: 23px;
+                background: hit.has-hover ? #273244 : transparent; border-radius: 3px;
+                accessible-role: button; accessible-label: "Launch " + shell + " in a desktop terminal";
+                accessible-action-default => { View.action("terminal", shell); }
+                Tooltip { text: @markdown("Launch \{shell} in a desktop terminal"); }
+                title := Label {
+                    text: shell; color: #d8dee9; font-size: 11.5px; font-family: Theme.mono;
+                    horizontal-alignment: center;
+                }
+                hit := TouchArea { mouse-cursor: pointer; clicked => { View.action("terminal", shell); } }
+            }
+        }
+    }
+}
+
 export component Inspector inherits Rectangle {
+    private property <bool> raw;
+    private property <bool> plots;
+    private property <bool> inspecting: View.page == 0 && View.tab == "Inspect" && View.inspection.length > 0;
+    private property <string> resource: View.detail-key + "/" + View.tab;
+    changed resource => { root.raw = false; root.plots = View.maximized; }
     background: Theme.panel;
     clip: true;
     VerticalLayout {
@@ -86,16 +163,36 @@ export component Inspector inherits Rectangle {
                     hit := TouchArea { mouse-cursor: pointer; clicked => { View.show-tab(tab); } }
                 }
                 Label {
-                    text: View.detail + (View.detail-id == "" ? "" : " · " + View.detail-id);
+                    text: View.tab == "Files" ? View.folder : View.detail + (View.detail-id == "" ? "" : " · " + View.detail-id);
                     color: Theme.dim; font-size: 11px; font-family: Theme.mono;
                     horizontal-alignment: right; horizontal-stretch: 1;
-                    Tooltip { text: @markdown("\{View.detail}  \{View.detail-id}"); }
+                    Tooltip {
+                        text: View.tab == "Files" ? @markdown("\{View.folder}") : @markdown("\{View.detail}  \{View.detail-id}");
+                    }
                 }
                 Rectangle { width: 4px; }
-                if View.tab == "Logs" && View.page == 0 && !LogState.tools && (View.interval > 0 || LogState.paused): PanelButton {
+                if root.inspecting: PanelButton {
+                    icon: @image-url("icons/code-xml.svg"); active: root.raw;
+                    tip: root.raw ? "Show fields" : "Show raw JSON, including environment values";
+                    clicked => { root.raw = !root.raw; }
+                }
+                if View.tab == "Stats" && View.charts.length >= 7: PanelButton {
+                    icon: @image-url("icons/activity.svg"); active: root.plots;
+                    tip: root.plots ? "Show summary" : "Show CPU, memory, PID, network and disk graphs";
+                    clicked => { root.plots = !root.plots; }
+                }
+                if View.tab == "Files": PanelButton {
+                    icon: @image-url("icons/arrow-up.svg"); tip: "Go up";
+                    clicked => { View.action("up",""); }
+                }
+                if View.tab == "Files": PanelButton {
+                    icon: @image-url("icons/folder-open.svg"); tip: "List files in this directory";
+                    clicked => { View.action("dir", View.folder); }
+                }
+                if View.tab == "Logs" && View.page == 0 && !LogState.tools && (View.interval > 0 || LogState.paused || !LogState.tracking): PanelButton {
                     private property <bool> live: !LogState.paused && LogState.tracking;
-                    icon: self.live ? @image-url("icons/pause.svg") : @image-url("icons/play.svg");
-                    tip: self.live ? "Pause logs" : "Resume logs";
+                    icon: self.live ? @image-url("icons/pause.svg") : LogState.paused ? @image-url("icons/play.svg") : @image-url("icons/chevron-down.svg");
+                    tip: self.live ? "Pause logs" : LogState.paused ? "Resume logs" : "Jump to latest";
                     enabled: LogState.selection-count > 0;
                     active: !self.live;
                     clicked => { LogState.toggle-pause(); }
@@ -103,7 +200,7 @@ export component Inspector inherits Rectangle {
                 if View.tab == "Logs" && View.page == 0: PanelButton {
                     icon: @image-url("icons/search.svg");
                     tip: LogState.tools ? "Hide log controls" : "Search, filter and export logs";
-                    active: LogState.tools || LogState.query != "" || LogState.stream-index > 0 || LogState.time-index > 0;
+                    active: LogState.tools || LogState.filtered;
                     clicked => { LogState.tools = !LogState.tools; }
                 }
                 PanelButton {
@@ -122,38 +219,14 @@ export component Inspector inherits Rectangle {
                 }
             }
         }
-        if View.tab == "Files": HorizontalLayout {
-            height: 28px; spacing: 8px; padding-left: 4px; padding-right: 12px; cross-axis-alignment: center;
-            PanelButton { icon: @image-url("icons/arrow-up.svg"); tip: "Go up"; clicked => { View.action("up",""); } }
-            PanelButton {
-                icon: @image-url("icons/folder-open.svg"); tip: "List files in this directory";
-                clicked => { View.action("dir", View.folder); }
-            }
-            Label {
-                text: View.folder; color: Theme.muted; font-family: Theme.mono; font-size: 11.5px;
-                horizontal-stretch: 1;
-                Tooltip { text: @markdown("\{View.folder}"); }
-            }
-            if View.body == "": Label { text: "Permissions"; width: 114px; color: Theme.muted; font-size: 11px; }
-            if View.body == "": Label {
-                text: "Size"; width: 92px; color: Theme.muted; font-size: 11px; horizontal-alignment: right;
-            }
-        }
-        if View.tab == "Exec": HorizontalLayout {
-            height: 32px; spacing: 3px; padding-left: 5px; alignment: start; cross-axis-alignment: center;
-            for shell in ["sh","bash","ash","zsh","fish"]: PanelButton {
-                icon: @image-url("icons/terminal.svg"); label: shell;
-                tip: "Launch \{shell} in the desktop terminal";
-                clicked => { View.action("terminal",shell); }
-            }
-        }
-        if View.tab == "Files" || View.tab == "Exec": Rectangle { height: 1px; background: Theme.line; }
         Rectangle {
             vertical-stretch: 1; min-height: 0px; clip: true;
             if View.tab == "Logs" && View.page == 0: Logs { }
             if View.tab == "Files" && View.body == "": Files { }
-            if View.tab == "Stats" && View.body == "": Charts { }
-            if View.body != "": TextPane { }
+            if root.inspecting && !root.raw: Inspection { }
+            if View.tab == "Exec": ExecPane { }
+            if View.tab == "Stats" && View.body == "": Charts { expanded: root.plots; }
+            if View.body != "" && View.tab != "Exec" && (!root.inspecting || root.raw): TextPane { }
         }
     }
 }

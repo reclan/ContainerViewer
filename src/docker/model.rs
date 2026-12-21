@@ -27,6 +27,7 @@ pub struct Container {
     pub image: String,
     pub image_id: String,
     pub state: String,
+    pub exit_code: Option<i64>,
     pub status: String,
     pub health: String,
     pub created: String,
@@ -40,9 +41,59 @@ pub struct Container {
 #[derive(Debug, Clone, Default)]
 pub struct Port {
     pub host: String,
+    /// Zero denotes a container-only port without a host binding.
     pub public: u16,
     pub private: u16,
     pub protocol: String,
+}
+
+impl Container {
+    pub fn published_tcp(&self) -> Option<&Port> {
+        self.ports
+            .iter()
+            .find(|p| p.public != 0 && p.protocol == "tcp")
+    }
+}
+
+impl Port {
+    fn host_literal(&self) -> String {
+        if self.host.contains(':') {
+            format!("[{}]", self.host)
+        } else {
+            self.host.clone()
+        }
+    }
+
+    /// Include the actual interface and protocol in the searchable tooltip.
+    pub fn binding(&self) -> String {
+        if self.public == 0 {
+            format!("{}/{}", self.private, self.protocol)
+        } else {
+            format!(
+                "{}:{}:{}/{}",
+                self.host_literal(),
+                self.public,
+                self.private,
+                self.protocol
+            )
+        }
+    }
+
+    pub fn label(&self) -> String {
+        if self.public == 0 {
+            return self.binding();
+        }
+        let mut label = match self.host.as_str() {
+            "0.0.0.0" | "::" => format!("{}:{}", self.public, self.private),
+            _ if self.public == self.private => format!("{}:{}", self.host_literal(), self.public),
+            _ => format!("{}:{}:{}", self.host_literal(), self.public, self.private),
+        };
+        if self.protocol != "tcp" {
+            label.push('/');
+            label.push_str(&self.protocol);
+        }
+        label
+    }
 }
 
 #[derive(Debug, Clone, Default)]

@@ -33,14 +33,99 @@ fn container_metadata_and_bindings() {
     assert_eq!(app.project, "test");
     assert_eq!(app.health, "healthy");
     assert!(app.mounts[0].rw);
-    assert_eq!(app.ports.len(), 2);
+    assert_eq!(app.ports.len(), 3);
     assert_eq!(app.ports[0].private, 8080);
     assert_eq!(app.ports[1].public, 5000);
+    assert_eq!(app.ports[0].label(), "127.0.0.1:5000:8080");
+    assert_eq!(app.ports[1].label(), "[::1]:5000:8080");
+    assert_eq!(app.ports[2].label(), "3000/tcp");
     let mut stopped = row;
+    stopped["State"]["Status"] = json!("exited");
     stopped["NetworkSettings"]["Ports"] = json!({});
-    let configured = published_ports(&stopped);
+    let configured = container_ports(&stopped);
     assert_eq!(configured[0].protocol, "udp");
     assert_eq!(configured[0].host, "0.0.0.0");
+    assert_eq!(configured[0].label(), "777:777/udp");
+}
+
+#[test]
+fn exposed_ports_are_not_host_bindings() {
+    let c = container(
+        &json!({
+            "State":{"Status":"running"},
+            "Config":{"ExposedPorts":{"4317/tcp":{},"4318/tcp":{},"8125/udp":{}}},
+            "NetworkSettings":{"Ports":{"4317/tcp":null,"8125/udp":[{"HostIp":"127.0.0.1","HostPort":"8125"}]}},
+            "HostConfig":{"PortBindings":{"4317/tcp":[{"HostIp":"0.0.0.0","HostPort":"4317"}]}}
+        }),
+        "Up 2 hours",
+    );
+    assert!(c.published_tcp().is_none());
+    assert!(
+        c.ports
+            .iter()
+            .map(Port::label)
+            .eq(["127.0.0.1:8125/udp", "4317/tcp", "4318/tcp"])
+    );
+    assert_eq!(c.ports[1].binding(), "4317/tcp");
+}
+
+#[test]
+fn published_tcp_is_first_and_displays_the_correct_host() {
+    let c = container(
+        &json!({
+            "State":{"Status":"running"},
+            "Config":{"ExposedPorts":{"5432/tcp":{},"8080/tcp":{}}},
+            "NetworkSettings":{"Ports":{
+                "22/tcp":null,
+                "5432/tcp":[{"HostIp":"127.0.0.1","HostPort":"5432"}],
+                "8080/tcp":[{"HostIp":"0.0.0.0","HostPort":"8080"},{"HostIp":"::","HostPort":"8080"}],
+                "8443/tcp":[{"HostIp":"::","HostPort":"443"}]
+            }}
+        }),
+        "Up 1 hour",
+    );
+    let target = c.published_tcp().unwrap();
+    assert_eq!(target.label(), "127.0.0.1:5432");
+    assert_eq!(target.binding(), "127.0.0.1:5432:5432/tcp");
+    assert_eq!(c.ports[1].label(), "8080:8080");
+    assert_eq!(c.ports[2].label(), "8080:8080");
+    assert_eq!(c.ports[2].binding(), "[::]:8080:8080/tcp");
+    assert_eq!(c.ports[3].label(), "443:8443");
+    assert_eq!(c.ports[4].label(), "22/tcp");
+}
+
+#[test]
+fn missing_or_invalid_bindings_never_make_clickable_ports() {
+    let c = container(
+        &json!({
+            "State":{"Status":"running"},
+            "NetworkSettings":{"Ports":{
+                "20/tcp":[{"HostPort":"0"}],
+                "21/tcp":[{"HostPort":""}],
+                "22/tcp":[{"HostIp":"badhost/path","HostPort":"22"}],
+                "23/tcp":[{"HostPort":"99999"}],
+                "0/tcp":null, "65536/udp":null, "bogus":null
+            }}
+        }),
+        "Up",
+    );
+    assert!(c.published_tcp().is_none());
+    assert!(
+        c.ports
+            .iter()
+            .map(Port::label)
+            .eq(["20/tcp", "21/tcp", "22/tcp", "23/tcp"])
+    );
+}
+
+#[test]
+fn exited_container_preserves_reported_exit_code_including_zero() {
+    let mut row = json!({"State":{"Status":"exited"}});
+    assert_eq!(container(&row, "Exited").exit_code, None);
+    for code in [0, 1, 137] {
+        row["State"]["ExitCode"] = json!(code);
+        assert_eq!(container(&row, "Exited").exit_code, Some(code));
+    }
 }
 
 #[test]

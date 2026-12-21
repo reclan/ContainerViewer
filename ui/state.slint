@@ -1,12 +1,14 @@
+export struct PortLabel { offset: int, length: int, binding: string }
+
 export struct Item {
     key: string, name: string, subtitle: string, status: string, tone: int,
     info: string, extra: string, value: string, last: string,
     group: bool, child: bool, expanded: bool, selected: bool,
-    running: bool, paused: bool, link: bool, hint: string
+    running: bool, paused: bool, ports: [PortLabel], hint: string
 }
 
 export struct Metric { title: string, value: string, detail: string, graph: image }
-export struct ContextItem { name: string, label: string, endpoint: string }
+export struct ContextItem { name: string, label: string, endpoint: string, kind: string }
 
 export global View {
     in-out property <int> page;
@@ -33,7 +35,7 @@ export global View {
     in-out property <string> image-count;
     in-out property <string> volume-count;
     in-out property <string> build-count;
-    in-out property <string> disk-total;
+    in-out property <string> disk-badge;
     in-out property <bool> can-start;
     in-out property <bool> can-stop;
     in-out property <bool> can-restart;
@@ -55,6 +57,7 @@ export global View {
     in-out property <bool> desc;
     in-out property <string> query;
     in-out property <int> count;
+    in-out property <int> name-length;
     in-out property <int> selected;
     in-out property <bool> all-selected;
     in-out property <string> summary;
@@ -66,6 +69,7 @@ export global View {
     in-out property <string> body;
     in-out property <string> folder;
     in-out property <[Item]> files;
+    in-out property <[Item]> inspection;
     in-out property <string> notice;
     in-out property <bool> fail;
     in-out property <bool> busy;
