@@ -286,7 +286,8 @@ export component Modal inherits Rectangle {
             reject
         }
         Rectangle {
-            width: min(root.width - (root.width < 600px ? 24px : 44px), root.run ? 704px : root.settings ? 516px : 500px);
+            width: min(root.width - (root.width < 600px ? 24px : 44px),
+                root.run || (root.deleting && View.page == 4) ? 704px : root.settings ? 516px : 500px);
             height: min(root.height - 20px, 615px, sheet.preferred-height + 2px);
             border-radius: 12px;
             border-color: Theme.line;
