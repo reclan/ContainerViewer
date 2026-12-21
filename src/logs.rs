@@ -3,15 +3,72 @@ use crate::{AppWindow, LogEntry, LogSource, LogState, docker};
 use chrono::{DateTime, Local};
 use regex::Regex;
 use slint::{ComponentHandle, Model, VecModel};
+use std::cell::RefCell;
 use std::fmt::Write as _;
 use std::io::{self, Write as _};
 use std::path::Path;
 use std::rc::Rc;
 use std::sync::{
-    Arc, LazyLock,
+    Arc, LazyLock, Mutex,
     atomic::{AtomicUsize, Ordering},
 };
 use std::thread;
+
+// One batch may be winding down after a reset. Keep just the most recent
+// replacement and never hold the queue lock while running a Docker command.
+#[derive(Default)]
+struct Queue {
+    running: bool,
+    pending: Option<Box<dyn FnOnce() + Send>>,
+}
+
+#[derive(Default)]
+struct Requests {
+    revision: Arc<AtomicUsize>,
+    queue: Arc<Mutex<Queue>>,
+    worker: RefCell<Option<thread::JoinHandle<()>>>,
+}
+
+impl Requests {
+    fn interrupt(&self) {
+        self.revision.fetch_add(1, Ordering::Relaxed);
+        self.queue.lock().unwrap().pending = None;
+    }
+
+    fn submit(&self, job: impl FnOnce() + Send + 'static) {
+        let mut queue = self.queue.lock().unwrap();
+        queue.pending = Some(Box::new(job));
+        if queue.running {
+            return;
+        }
+        queue.running = true;
+        let shared = self.queue.clone();
+        self.worker.replace(Some(thread::spawn(move || {
+            loop {
+                let job = {
+                    let mut queue = shared.lock().unwrap();
+                    let Some(job) = queue.pending.take() else {
+                        // Release ownership atomically with checking the slot.
+                        queue.running = false;
+                        return;
+                    };
+                    job
+                };
+                job();
+            }
+        })));
+    }
+}
+
+impl Drop for Requests {
+    fn drop(&mut self) {
+        self.interrupt();
+        // Only window teardown waits for the cancelled children to be reaped.
+        if let Some(worker) = self.worker.take() {
+            let _ = worker.join();
+        }
+    }
+}
 
 // Use only an explicit level, never the stream as a severity guess. Split off
 // standalone prefixes for display and keep the exact bytes for search/export.
@@ -59,10 +116,10 @@ fn save_log(path: &Path, text: &str) -> io::Result<()> {
 pub fn init(ui: &AppWindow) {
     let logs = ui.global::<LogState>();
     let weak = ui.as_weak();
-    let requests = Arc::new(AtomicUsize::new(0));
+    let requests = Rc::new(Requests::default());
     let cancel = requests.clone();
     logs.on_interrupt(move || {
-        cancel.fetch_add(1, Ordering::Relaxed);
+        cancel.interrupt();
         if let Some(ui) = weak.upgrade() {
             ui.global::<LogState>().set_loading(false);
         }
@@ -70,7 +127,7 @@ pub fn init(ui: &AppWindow) {
     let weak = ui.as_weak();
     logs.on_fetch(move |reset| {
         if let Some(ui) = weak.upgrade() {
-            fetch(&ui, reset, requests.clone());
+            fetch(&ui, reset, &requests);
         }
     });
     let weak = ui.as_weak();
@@ -207,7 +264,7 @@ fn set_sources(logs: &LogState<'_>, sources: Vec<LogSource>) {
     logs.set_next_sources(logs.get_sources());
 }
 
-fn fetch(ui: &AppWindow, reset: bool, requests: Arc<AtomicUsize>) {
+fn fetch(ui: &AppWindow, reset: bool, requests: &Requests) {
     let logs = ui.global::<LogState>();
     if !logs.get_active() {
         logs.invoke_interrupt();
@@ -229,7 +286,8 @@ fn fetch(ui: &AppWindow, reset: bool, requests: Arc<AtomicUsize>) {
     if logs.get_loading() || logs.get_selection_count() == 0 {
         return;
     }
-    let revision = requests.load(Ordering::Relaxed);
+    let current = requests.revision.clone();
+    let revision = current.load(Ordering::Relaxed);
     let sources: Vec<_> = logs
         .get_sources()
         .iter()
@@ -241,21 +299,30 @@ fn fetch(ui: &AppWindow, reset: bool, requests: Arc<AtomicUsize>) {
     logs.set_loading(true);
     let weak = ui.as_weak();
     let session = docker::snapshot();
-    thread::spawn(move || {
+    requests.submit(move || {
+        let cancelled = || current.load(Ordering::Relaxed) != revision;
         let mut rows = Vec::new();
         let mut errors = Vec::new();
         // Limit the number of simultaneous docker processes on hosts with large projects.
         for batch in sources.chunks(4) {
-            if requests.load(Ordering::Relaxed) != revision {
+            if cancelled() {
                 return;
             }
             thread::scope(|scope| {
                 let workers: Vec<_> = batch
                     .iter()
-                    .map(|(id, _)| scope.spawn(|| session.run(|| docker::logs(id, tail, since))))
+                    .map(|(id, _)| {
+                        scope.spawn(|| {
+                            session.run(|| docker::logs_cancellable(id, tail, since, cancelled))
+                        })
+                    })
                     .collect();
                 for ((_, name), worker) in batch.iter().zip(workers) {
-                    match worker.join() {
+                    let result = worker.join();
+                    if cancelled() {
+                        continue;
+                    }
+                    match result {
                         Ok(Ok(lines)) => {
                             for line in lines {
                                 let stamp = DateTime::parse_from_rfc3339(&line.timestamp)
@@ -273,11 +340,14 @@ fn fetch(ui: &AppWindow, reset: bool, requests: Arc<AtomicUsize>) {
                 }
             });
         }
+        if cancelled() {
+            return;
+        }
         // UTC timestamps from docker logs retain all nine fractional digits.
         rows.sort_by(|a, b| a.1.timestamp.cmp(&b.1.timestamp));
         let _ = weak.upgrade_in_event_loop(move |ui| {
             let logs = ui.global::<LogState>();
-            if revision != requests.load(Ordering::Relaxed) {
+            if revision != current.load(Ordering::Relaxed) {
                 return;
             }
             logs.set_loading(false);
@@ -358,6 +428,57 @@ mod tests {
     use super::*;
     use std::fs;
     use std::os::unix::fs::{PermissionsExt, symlink};
+    use std::sync::mpsc;
+    use std::time::Duration;
+
+    #[test]
+    fn resets_serialize_batches_and_only_run_the_latest_replacement() {
+        let requests = Requests::default();
+        let (event, events) = mpsc::channel();
+        let (release, wait) = mpsc::channel();
+        let first = event.clone();
+        requests.submit(move || {
+            first.send(0).unwrap();
+            wait.recv().unwrap();
+            first.send(1).unwrap();
+        });
+        let timeout = Duration::from_secs(5);
+        assert_eq!(events.recv_timeout(timeout), Ok(0));
+        for i in 2..=50 {
+            requests.interrupt();
+            let next = event.clone();
+            requests.submit(move || next.send(i).unwrap());
+        }
+        release.send(()).unwrap();
+        assert_eq!(events.recv_timeout(timeout), Ok(1));
+        assert_eq!(events.recv_timeout(timeout), Ok(50));
+        drop(requests);
+        assert!(events.try_recv().is_err());
+    }
+
+    #[test]
+    fn interrupt_invalidates_running_batch_and_drops_pending_fetch() {
+        let requests = Requests::default();
+        let (started, ready) = mpsc::channel();
+        let (release, wait) = mpsc::channel();
+        let (done, result) = mpsc::channel();
+        let current = requests.revision.clone();
+        let revision = current.load(Ordering::Relaxed);
+        requests.submit(move || {
+            started.send(()).unwrap();
+            wait.recv().unwrap();
+            done.send(current.load(Ordering::Relaxed) != revision)
+                .unwrap();
+        });
+        let timeout = Duration::from_secs(5);
+        ready.recv_timeout(timeout).unwrap();
+        let (pending, queued) = mpsc::channel();
+        requests.submit(move || pending.send(()).unwrap());
+        requests.interrupt();
+        assert_eq!(queued.try_recv(), Err(mpsc::TryRecvError::Disconnected));
+        release.send(()).unwrap();
+        assert_eq!(result.recv_timeout(timeout), Ok(true));
+    }
 
     #[test]
     fn levels_keep_structured_messages_and_ignore_incidental_words() {

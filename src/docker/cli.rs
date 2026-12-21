@@ -1,18 +1,16 @@
 //! Docker is always invoked directly, preserving the configured CLI context and credentials.
+use crate::process::{Chunk, Job};
 use anyhow::{Context, Result, bail, ensure};
 use chrono::{DateTime, SecondsFormat};
 use regex::Regex;
 use serde_json::Value;
 use std::{
-    io::{self, Read},
     process::{Command, Stdio},
-    sync::{LazyLock, mpsc},
-    thread,
-    time::{Duration, Instant},
+    sync::LazyLock,
+    time::Duration,
 };
-use wait_timeout::ChildExt;
 
-const OUTPUT_LIMIT: u64 = 32 * 1024 * 1024;
+const OUTPUT_LIMIT: usize = 32 * 1024 * 1024;
 pub(super) const JSON: &str = "{{json .}}";
 
 pub(super) struct Output {
@@ -46,57 +44,43 @@ fn diagnostic(stderr: &str) -> String {
     .collect()
 }
 
-// Drain both pipes while the CLI is running. A full stderr pipe can otherwise
-// block a command that is still producing stdout, especially docker logs.
-fn drain(pipe: impl Read + Send + 'static) -> mpsc::Receiver<io::Result<Vec<u8>>> {
-    let (tx, rx) = mpsc::channel();
-    thread::spawn(move || {
-        let mut buf = Vec::new();
-        let read = pipe.take(OUTPUT_LIMIT + 1).read_to_end(&mut buf);
-        let _ = tx.send(read.map(|_| buf));
-    });
-    rx
-}
-
 fn execute(
     mut command: Command,
     args: &[&str],
     seconds: u64,
     allow_vanished: bool,
     stdin: Stdio,
+    cancelled: impl Fn() -> bool,
 ) -> Result<Output> {
-    let timeout = Duration::from_secs(seconds);
-    let start = Instant::now();
-    let mut child = command
-        .args(args)
-        .stdin(stdin)
-        .stdout(Stdio::piped())
-        .stderr(Stdio::piped())
-        .spawn()
-        .context("Cannot start Docker CLI. Check that docker is in PATH")?;
-    let stdout = drain(child.stdout.take().unwrap());
-    let stderr = drain(child.stderr.take().unwrap());
-    let status = match child.wait_timeout(timeout) {
-        Ok(Some(status)) => status,
-        result => {
-            let _ = child.kill();
-            let _ = child.wait();
-            result.context("Cannot wait for Docker CLI")?;
-            bail!("Docker timed out. Refresh the current state before retrying.");
-        }
-    };
-    let receive = |pipe: mpsc::Receiver<io::Result<Vec<u8>>>| -> Result<String> {
-        let data = pipe
-            .recv_timeout(timeout.saturating_sub(start.elapsed()))
-            .context("Timed out reading Docker output")??;
+    ensure!(!cancelled(), "Docker request cancelled");
+    let mut job = Job::spawn(
+        command
+            .args(args)
+            .stdin(stdin)
+            .stdout(Stdio::piped())
+            .stderr(Stdio::piped()),
+        Duration::from_secs(seconds),
+    )?;
+    let (mut stdout, mut stderr) = (Vec::new(), Vec::new());
+    let mut buf = [0; 16384];
+    while let Some(chunk) = job.read(&mut buf, &cancelled)? {
+        let (stream, data) = match chunk {
+            Chunk::Stdout(chunk) => (&mut stdout, chunk),
+            Chunk::Stderr(chunk) => (&mut stderr, chunk),
+        };
         ensure!(
-            data.len() as u64 <= OUTPUT_LIMIT,
+            stream.len() + data.len() <= OUTPUT_LIMIT,
             "Docker returned too much output. Try a smaller result set."
         );
-        Ok(String::from_utf8_lossy(&data).into_owned())
+        stream.extend_from_slice(data);
+    }
+    let status = job.wait(cancelled)?;
+    let decode = |bytes| {
+        String::from_utf8(bytes)
+            .unwrap_or_else(|err| String::from_utf8_lossy(err.as_bytes()).into_owned())
     };
-    let stdout = receive(stdout)?;
-    let stderr = receive(stderr)?;
+    let stdout = decode(stdout);
+    let stderr = decode(stderr);
     // A resource can disappear between listing IDs and inspecting them.
     let vanished = allow_vanished
         && stdout.trim_start().starts_with('[')
@@ -118,16 +102,41 @@ pub(super) fn active_context() -> Result<String> {
         10,
         false,
         Stdio::null(),
+        || false,
     )?
     .stdout)
 }
 
 pub(super) fn run(args: &[&str], seconds: u64) -> Result<Output> {
-    execute(super::command()?, args, seconds, false, Stdio::null())
+    run_cancellable(args, seconds, || false)
+}
+
+pub(super) fn run_cancellable(
+    args: &[&str],
+    seconds: u64,
+    cancelled: impl Fn() -> bool,
+) -> Result<Output> {
+    // Resolving a new session can itself invoke Docker.
+    ensure!(!cancelled(), "Docker request cancelled");
+    execute(
+        super::command()?,
+        args,
+        seconds,
+        false,
+        Stdio::null(),
+        cancelled,
+    )
 }
 
 pub(super) fn run_with_stdin(args: &[&str], seconds: u64, input: std::fs::File) -> Result<Output> {
-    execute(super::command()?, args, seconds, false, input.into())
+    execute(
+        super::command()?,
+        args,
+        seconds,
+        false,
+        input.into(),
+        || false,
+    )
 }
 
 pub(super) fn inspect_many(kind: &str, ids: &[&str]) -> Result<Vec<Value>> {
@@ -135,7 +144,7 @@ pub(super) fn inspect_many(kind: &str, ids: &[&str]) -> Result<Vec<Value>> {
     for batch in ids.chunks(100) {
         let mut args = vec![kind, "inspect", "--"];
         args.extend_from_slice(batch);
-        let output = execute(super::command()?, &args, 30, true, Stdio::null())?;
+        let output = execute(super::command()?, &args, 30, true, Stdio::null(), || false)?;
         objects.extend(serde_json::from_str::<Vec<Value>>(&output.stdout)?);
     }
     Ok(objects)
@@ -261,6 +270,65 @@ pub(super) fn build_id(value: &str) -> Result<&str> {
 #[cfg(test)]
 mod tests {
     use super::*;
+
+    #[test]
+    fn large_pipes_drain_concurrently_through_eof() {
+        let data = execute(
+            Command::new("/bin/sh"),
+            &["-c", "head -c 131072 /dev/zero >&2; printf error >&2; head -c 131072 /dev/zero; printf done"],
+            5, false, Stdio::null(), || false,
+        ).unwrap();
+        assert_eq!(data.stdout.len(), 131072 + 4);
+        assert_eq!(data.stderr.len(), 131072 + 5);
+        assert!(data.stdout.ends_with("done"));
+        assert!(data.stderr.ends_with("error"));
+    }
+
+    #[test]
+    fn inherited_pipes_cannot_outlive_the_command_deadline() {
+        let start = std::time::Instant::now();
+        let result = execute(
+            Command::new("/bin/sh"),
+            &["-c", "sleep 6 &"],
+            1,
+            false,
+            Stdio::null(),
+            || false,
+        );
+        assert!(result.err().unwrap().to_string().contains("timed out"));
+        assert!(start.elapsed() < Duration::from_secs(4));
+    }
+
+    #[test]
+    fn already_cancelled_commands_do_not_spawn() {
+        let result = execute(
+            Command::new("/nonexistent/docker"),
+            &[],
+            10,
+            false,
+            Stdio::null(),
+            || true,
+        );
+        assert!(result.err().unwrap().to_string().contains("cancelled"));
+    }
+
+    #[test]
+    fn cancellation_interrupts_silent_commands_even_after_pipe_eof() {
+        use std::time::Instant;
+        for command in ["exec sleep 5", "exec 1>&- 2>&-; exec sleep 5"] {
+            let start = Instant::now();
+            let result = execute(
+                Command::new("/bin/sh"),
+                &["-c", command],
+                10,
+                false,
+                Stdio::null(),
+                || start.elapsed() >= Duration::from_millis(100),
+            );
+            assert!(result.err().unwrap().to_string().contains("cancelled"));
+            assert!(start.elapsed() < Duration::from_secs(3));
+        }
+    }
 
     #[test]
     fn diagnostic_redacts_complete_uris_before_truncating() {
