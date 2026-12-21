@@ -2,18 +2,16 @@
 //! The destination archive is opened by this process, never mounted into Docker.
 use crate::docker;
 use anyhow::{Context, Result, anyhow, bail, ensure};
+use container_viewer::process::{Chunk, Job};
 use serde_json::Value;
 use std::{
     fs::{self, File, OpenOptions},
-    io::{BufRead, BufReader, Read, Write},
+    io::{Read, Write},
     os::unix::fs::{MetadataExt, OpenOptionsExt},
     path::Path,
-    process::{Child, Command, Stdio},
-    sync::mpsc,
-    thread,
+    process::{Command, Stdio},
     time::Duration,
 };
-use wait_timeout::ChildExt;
 
 const IMAGE: &str = "docker.io/library/alpine:3.22";
 const OWNER: &str = "io.container-viewer.clone-id";
@@ -115,66 +113,86 @@ fn helper(mut cmd: Command, name: &str, target: Option<&str>, token: &str) -> Re
     Ok(cmd)
 }
 
-struct Job(Child);
-impl Drop for Job {
-    fn drop(&mut self) {
-        // Close the gate on validation errors and reap the CLI on timeouts.
-        drop(self.0.stdin.take());
-        let _ = self.0.kill();
-        let _ = self.0.wait();
+#[derive(Default)]
+struct Diagnostics {
+    message: Vec<u8>,
+    line: Vec<u8>,
+}
+
+impl Diagnostics {
+    const LIMIT: usize = 4096;
+
+    // The helper's signal may straddle reads or follow a long image pull.
+    // Keep scanning for whole lines even after the diagnostic buffer fills.
+    fn push(&mut self, bytes: &[u8]) -> bool {
+        let mut ready = false;
+        for part in bytes.split_inclusive(|&b| b == b'\n') {
+            let take = part.len().min(Self::LIMIT - self.line.len());
+            self.line.extend_from_slice(&part[..take]);
+            if part.ends_with(b"\n") {
+                if matches!(
+                    self.line.as_slice(),
+                    b"viewer-ready\n" | b"viewer-ready\r\n"
+                ) {
+                    ready = true;
+                } else {
+                    self.flush_line();
+                }
+                self.line.clear();
+            }
+        }
+        ready
+    }
+
+    fn flush_line(&mut self) {
+        let take = self.line.len().min(Self::LIMIT - self.message.len());
+        self.message.extend_from_slice(&self.line[..take]);
     }
 }
 
 fn execute(
     cmd: &mut Command,
-    check: Option<&dyn Fn() -> Result<()>>,
+    mut check: Option<&dyn Fn() -> Result<()>>,
     timeout: Duration,
 ) -> Result<()> {
-    let mut job = Job(cmd
-        .stdin(Stdio::piped())
-        .stderr(Stdio::piped())
-        .spawn()
-        .context("Cannot start Docker CLI")?);
-    let stderr = job.0.stderr.take().unwrap();
-    let (ready, gate) = mpsc::channel();
-    let diagnostics = thread::spawn(move || {
-        let mut message = String::new();
-        for line in BufReader::new(stderr).lines().map_while(Result::ok) {
-            if line == "viewer-ready" {
-                let _ = ready.send(());
-            } else if message.len() < 4096 {
-                message.push_str(&line);
-                message.push('\n');
+    let startup = if check.is_some() {
+        cmd.stdin(Stdio::piped());
+        Duration::from_secs(600)
+    } else {
+        cmd.stdin(Stdio::null());
+        timeout
+    };
+    let mut job = Job::spawn(cmd.stderr(Stdio::piped()), startup)?;
+    let mut diagnostics = Diagnostics::default();
+    let mut buffer = [0; 8192];
+    while let Some(chunk) = job.read(&mut buffer, || false)? {
+        match chunk {
+            Chunk::Stderr(bytes) => {
+                if diagnostics.push(bytes)
+                    && let Some(check) = check.take()
+                {
+                    check()?;
+                    job.take_stdin()
+                        .context("Missing copy input")?
+                        .write_all(b"start\n")?;
+                    job.set_timeout(timeout);
+                }
             }
-        }
-        message
-    });
-    let mut authorized = check.is_none();
-    if let Some(check) = check {
-        match gate.recv_timeout(Duration::from_secs(600)) {
-            Ok(()) => {
-                check()?;
-                job.0.stdin.take().unwrap().write_all(b"start\n")?;
-                authorized = true;
-            }
-            Err(mpsc::RecvTimeoutError::Timeout) => bail!("Timed out starting the copy container."),
-            Err(mpsc::RecvTimeoutError::Disconnected) => {} // Surface the CLI error below.
+            Chunk::Stdout(_) => bail!("Unexpected piped copy output"),
         }
     }
-    let limit = if authorized && check.is_some() {
-        timeout
-    } else {
-        Duration::from_secs(30)
-    };
-    let status = job
-        .0
-        .wait_timeout(limit)?
-        .context("Docker copy timed out")?;
-    let message = diagnostics.join().unwrap_or_default();
+    diagnostics.flush_line();
+    // With stderr closed, the helper can no longer signal readiness.
     ensure!(
-        status.success() && authorized,
+        check.is_none(),
+        "Docker copy failed before startup. {}",
+        String::from_utf8_lossy(&diagnostics.message).trim()
+    );
+    let status = job.wait(|| false)?;
+    ensure!(
+        status.success(),
         "Docker copy failed ({status}). {}",
-        message.trim()
+        String::from_utf8_lossy(&diagnostics.message).trim()
     );
     Ok(())
 }
@@ -380,6 +398,43 @@ mod tests {
             )
             .is_err()
         );
+    }
+
+    #[test]
+    fn readiness_requires_a_complete_line_even_after_large_diagnostics() {
+        let mut diagnostics = Diagnostics::default();
+        assert!(!diagnostics.push(&[b'x'; Diagnostics::LIMIT * 3]));
+        assert_eq!(diagnostics.line.len(), Diagnostics::LIMIT);
+        assert!(!diagnostics.push(b"viewer-ready\nnot-viewer-ready\nviewer-"));
+        assert!(!diagnostics.push(b"ready\r"));
+        assert!(diagnostics.push(b"\nnew message\n"));
+        assert_eq!(diagnostics.message.len(), Diagnostics::LIMIT);
+    }
+
+    #[test]
+    fn closed_startup_pipe_fails_without_authorizing_the_copy() {
+        let mut mock = Command::new("/bin/sh");
+        mock.args(["-c", "echo failed >&2; exec 2>&-; exec sleep 5"]);
+        let start = std::time::Instant::now();
+        let error = execute(
+            &mut mock,
+            Some(&|| panic!("unexpected start")),
+            COPY_TIMEOUT,
+        )
+        .unwrap_err();
+        assert!(error.to_string().contains("before startup. failed"));
+        assert!(start.elapsed() < Duration::from_secs(3));
+    }
+
+    #[test]
+    fn inherited_stderr_cannot_keep_copy_open_past_deadline() {
+        let mut mock = Command::new("/bin/sh");
+        mock.args([
+            "-c",
+            r#"echo viewer-ready >&2; read -r token && [ "$token" = start ] || exit 1; sleep 2 &"#,
+        ]);
+        let error = execute(&mut mock, Some(&|| Ok(())), Duration::from_millis(100)).unwrap_err();
+        assert!(error.to_string().contains("timed out"));
     }
 
     #[test]

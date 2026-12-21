@@ -275,6 +275,15 @@ fn merge_logs(stdout: &str, stderr: &str) -> Vec<LogLine> {
 }
 
 pub fn logs(id: &str, tail: usize, since: &str) -> Result<Vec<LogLine>> {
+    logs_cancellable(id, tail, since, || false)
+}
+
+pub fn logs_cancellable(
+    id: &str,
+    tail: usize,
+    since: &str,
+    cancelled: impl Fn() -> bool,
+) -> Result<Vec<LogLine>> {
     static RANGE: LazyLock<Regex> =
         LazyLock::new(|| Regex::new(r"^(?:[0-9]+(?:\.[0-9]+)?|(?:[0-9]+[hms])+)$").unwrap());
     ensure!(
@@ -292,7 +301,7 @@ pub fn logs(id: &str, tail: usize, since: &str) -> Result<Vec<LogLine>> {
         args.extend(["--since", since]);
     }
     args.extend(["--", identifier(id, "container")?]);
-    let output = run(&args, 30)?;
+    let output = cli::run_cancellable(&args, 30, cancelled)?;
     Ok(merge_logs(&output.stdout, &output.stderr))
 }
 
