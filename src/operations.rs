@@ -5,7 +5,7 @@ use crate::{
 };
 use anyhow::{Context, Result, ensure};
 use slint::{ComponentHandle, Model};
-use std::collections::HashSet;
+use std::collections::{HashMap, HashSet};
 
 pub fn close_detail(ui: &AppWindow) {
     logs::deactivate(ui);
@@ -318,6 +318,37 @@ pub fn handle(ui: &AppWindow, state: &State, action: &str, key: &str) {
                 notice(ui, &e.to_string(), true);
                 return;
             }
+            v.set_deleting_selection(key.is_empty());
+            if page == 1 {
+                let skipped = if key.is_empty() {
+                    exclude_used_images(&mut ids, &d.images)
+                } else {
+                    0
+                };
+                if ids.is_empty() {
+                    notice(ui, "All selected images are in use.", true);
+                    return;
+                }
+                let mut prompt = "Docker will remove the following image references.".to_owned();
+                if skipped > 0 {
+                    prompt.push_str(&format!(" Skipping {skipped} in use by containers."));
+                } else if !key.is_empty()
+                    && d.images
+                        .iter()
+                        .any(|i| i.containers > 0 && image_ref(i) == key)
+                {
+                    prompt.push_str(" This image is in use. Docker may still remove its tag.");
+                }
+                let target = ids.join("\n");
+                dialog(
+                    ui,
+                    action,
+                    &target,
+                    &format!("{prompt}\n\n{target}"),
+                    &format!("Delete ({})", ids.len()),
+                );
+                return;
+            }
             let names = ids
                 .iter()
                 .map(|k| {
@@ -337,9 +368,7 @@ pub fn handle(ui: &AppWindow, state: &State, action: &str, key: &str) {
                 0 => {
                     "Stop containers before deleting them. Writable container layers will be lost. Volumes are kept."
                 }
-                _ => {
-                    "The selected image references will be removed. Docker protects images in use."
-                }
+                _ => return,
             };
             dialog(
                 ui,
@@ -386,6 +415,43 @@ pub fn handle(ui: &AppWindow, state: &State, action: &str, key: &str) {
         }
         _ => {}
     }
+}
+
+fn exclude_used_images(ids: &mut Vec<String>, images: &[docker::Image]) -> usize {
+    let unused: HashSet<_> = images
+        .iter()
+        .filter(|i| i.containers == 0)
+        .map(image_ref)
+        .collect();
+    let before = ids.len();
+    ids.retain(|id| unused.contains(id));
+    before - ids.len()
+}
+
+// A tag may be reassigned or a container created while the confirmation is open.
+// Check the whole batch before the first removal and leave --force disabled.
+fn check_image_targets<'a>(
+    target: &str,
+    previous: &'a [docker::Image],
+    current: &[docker::Image],
+) -> Result<HashMap<String, &'a docker::Image>> {
+    let before: HashMap<_, _> = previous.iter().map(|i| (image_ref(i), i)).collect();
+    let after: HashMap<_, _> = current.iter().map(|i| (image_ref(i), i)).collect();
+    for key in target.lines() {
+        let valid = before
+            .get(key)
+            .zip(after.get(key))
+            .is_some_and(|(old, new)| {
+                !old.id.is_empty()
+                    && old.id == new.id
+                    && (old.containers > 0 || new.containers == 0)
+            });
+        ensure!(
+            valid,
+            "{key} changed or is now in use. No images were removed. Review the refreshed list."
+        );
+    }
+    Ok(before)
 }
 
 fn preflight_delete(data: &crate::resources::Data, page: i32, ids: &[String]) -> Result<()> {
@@ -472,8 +538,12 @@ fn run(
             v.set_env("".into());
             if kind == "delete" {
                 let mut data = state.borrow_mut();
-                for id in target.lines() {
-                    data.selected.remove(id);
+                if v.get_deleting_selection() {
+                    data.selected.clear();
+                } else {
+                    for id in target.lines() {
+                        data.selected.remove(id);
+                    }
                 }
                 data.render(ui);
                 drop(data);
@@ -551,10 +621,36 @@ pub fn submit(ui: &AppWindow, state: &State) {
             v.set_dialog("".into());
             state.borrow_mut().render(ui);
         }
+        "delete" if page == 1 => {
+            let previous = {
+                let keys: HashSet<_> = target.lines().collect();
+                state
+                    .borrow()
+                    .images
+                    .iter()
+                    .filter(|image| keys.contains(image_ref(image).as_str()))
+                    .cloned()
+                    .collect::<Vec<_>>()
+            };
+            run(ui, state, &kind, move || {
+                let checked = check_image_targets(&target, &previous, &docker::images()?)?;
+                delete_batch(&target, |key| {
+                    // Another client can move a tag while earlier commands run.
+                    let expected = &checked[key].id;
+                    if checked.len() > 1 && key != expected && !key.contains('@') {
+                        let actual = docker::inspect("image", key)?;
+                        ensure!(
+                            actual["Id"].as_str() == Some(expected.as_str()),
+                            "The tag now points to a different image."
+                        );
+                    }
+                    docker::remove_image(key)
+                })
+            })
+        }
         "delete" => run(ui, state, &kind, move || {
             delete_batch(&target, |id| match page {
                 0 => docker::container_action(id, "delete"),
-                1 => docker::remove_image(id),
                 3 => docker::remove_volume(id),
                 4 => docker::remove_build(id),
                 _ => anyhow::bail!("Invalid resource."),
@@ -609,6 +705,33 @@ pub fn submit(ui: &AppWindow, state: &State) {
 #[cfg(test)]
 mod tests {
     use super::*;
+
+    #[test]
+    fn image_batch_skips_used_and_rejects_changed_targets_before_removal() {
+        let image = |tag: &str, containers| docker::Image {
+            repository: "app".into(),
+            tag: tag.into(),
+            id: format!("original-{tag}"),
+            containers,
+            ..Default::default()
+        };
+        let original = [image("old", 0), image("busy", 2), image("spare", 0)];
+        let mut keys: Vec<_> = original.iter().map(image_ref).collect();
+        assert_eq!(exclude_used_images(&mut keys, &original), 1);
+        assert_eq!(keys, ["app:old", "app:spare"]);
+        let targets = keys.join("\n");
+        assert!(check_image_targets(&targets, &original, &original).is_ok());
+        assert!(check_image_targets(&targets, &original, &original[..2]).is_err());
+        let mut updated = original.clone();
+        updated[2].containers = 1;
+        assert!(check_image_targets(&targets, &original, &updated).is_err());
+        updated[2].containers = 0;
+        updated[2].id = "replacement".into();
+        assert!(check_image_targets(&targets, &original, &updated).is_err());
+        let mut busy = vec!["app:busy".into()];
+        assert_eq!(exclude_used_images(&mut busy, &original), 1);
+        assert!(busy.is_empty());
+    }
 
     #[test]
     fn preflight_rejects_mixed_live_and_stopped_containers() {

@@ -162,11 +162,39 @@ pub fn short(s: &str) -> String {
         .collect()
 }
 pub fn image_ref(i: &Image) -> String {
-    if i.repository == "<none>" || i.tag == "<none>" {
-        i.id.clone()
-    } else {
-        format!("{}:{}", i.repository, i.tag)
+    if !matches!(i.repository.as_str(), "" | "<none>") {
+        if !matches!(i.tag.as_str(), "" | "<none>") {
+            return format!("{}:{}", i.repository, i.tag);
+        }
+        if !matches!(i.digest.as_str(), "" | "<none>") {
+            return format!("{}@{}", i.repository, i.digest);
+        }
     }
+    i.id.clone()
+}
+
+// Tags are separate deletion targets, but the size belongs to the underlying image.
+fn image_usage(images: &[Image]) -> (String, f32) {
+    let mut seen = HashSet::new();
+    let (mut used, mut total) = (0u64, 0u64);
+    for image in images {
+        if seen.insert(image.id.strip_prefix("sha256:").unwrap_or(&image.id)) {
+            total = total.saturating_add(image.size);
+            if image.containers > 0 {
+                used = used.saturating_add(image.size);
+            }
+        }
+    }
+    let count = seen.len();
+    let unit = if count == 1 { "image" } else { "images" };
+    (
+        format!(
+            "{} / {} in use  ·  {count} {unit}",
+            bytes(used),
+            bytes(total)
+        ),
+        used as f32 / total.max(1) as f32,
+    )
 }
 fn title(s: &str) -> String {
     let mut chars = s.chars();
@@ -260,6 +288,25 @@ pub fn page_config(view: &View<'_>) {
 }
 
 impl Data {
+    pub fn replace_images(&mut self, mut images: Vec<Image>) {
+        // The same tag can appear on more than one digest row. Give each
+        // command target one checkbox and never follow a tag to a new ID.
+        let mut seen = HashSet::new();
+        images.retain(|image| seen.insert(image_ref(image)));
+        if !self.selected.is_empty() {
+            let previous: HashMap<_, _> =
+                self.images.iter().map(|i| (image_ref(i), &i.id)).collect();
+            self.selected.retain(|key| seen.contains(key));
+            for image in &images {
+                let key = image_ref(image);
+                if previous.get(&key).copied() != Some(&image.id) {
+                    self.selected.remove(&key);
+                }
+            }
+        }
+        self.images = images;
+    }
+
     pub fn metrics(&mut self, ui: &AppWindow) {
         let view = ui.global::<View>();
         let cpu = self.stats.values().fold(0.0, |total, s| total + s.cpu);
@@ -408,13 +455,6 @@ impl Data {
                 ) {
                     continue;
                 }
-                let group = view.get_grouped();
-                if group {
-                    self.groups
-                        .entry(format!("project:{}", c.project))
-                        .or_default()
-                        .push(c.id.clone());
-                }
                 let stats = self.stats.get(&c.id);
                 let port = c.published_tcp();
                 let (port_text, labels) = port_labels(
@@ -460,7 +500,6 @@ impl Data {
                             .into(),
                         running,
                         paused,
-                        child: group,
                         ..Default::default()
                     },
                     match sort {
@@ -471,6 +510,9 @@ impl Data {
                 );
             }
         } else if page == 1 {
+            let (label, ratio) = image_usage(&self.images);
+            view.set_image_usage(label.into());
+            view.set_image_usage_ratio(ratio);
             for i in &self.images {
                 let used = i.containers > 0;
                 let dangling = i.tag == "<none>" && i.repository == "<none>";
@@ -499,6 +541,11 @@ impl Data {
                         }
                         .into(),
                         tone: if used { 1 } else { 0 },
+                        hint: match i.containers {
+                            0 => "No containers use this image".into(),
+                            1 => "In use by 1 container".into(),
+                            n => format!("In use by {n} containers").into(),
+                        },
                         info: i.tag.as_str().into(),
                         extra: bytes(i.size).into(),
                         value: i.containers.to_string().into(),
@@ -628,70 +675,113 @@ impl Data {
         for r in &mut rows {
             r.selected = self.selected.contains(r.key.as_str());
         }
-        if !self.groups.is_empty() {
-            let mut grouped = Vec::new();
-            let mut seen = HashSet::new();
-            let lookup: HashMap<_, _> = self
-                .groups
-                .iter()
-                .flat_map(|(g, ids)| ids.iter().map(move |id| (id.as_str(), g)))
-                .collect();
-            for r in &rows {
-                let Some(group) = lookup.get(r.key.as_str()) else {
-                    grouped.push(r.clone());
-                    continue;
-                };
-                if !seen.insert(group.as_str()) {
-                    continue;
-                }
-                let mut children = rows
-                    .iter()
-                    .filter(|r| lookup.get(r.key.as_str()) == Some(group))
-                    .cloned()
-                    .collect::<Vec<_>>();
-                let expanded = !self.collapsed.contains(*group);
-                let running = children.iter().any(|r| r.running);
-                let paused = children.iter().any(|r| r.paused);
-                let count = children.iter().filter(|r| r.running).count();
-                let cpu = children
-                    .iter()
-                    .filter_map(|r| self.stats.get(r.key.as_str()))
-                    .map(|s| s.cpu)
-                    .sum::<f64>();
-                let mem = children
-                    .iter()
-                    .filter_map(|r| self.stats.get(r.key.as_str()))
-                    .map(|s| s.memory)
-                    .sum::<u64>();
-                grouped.push(Item {
-                    key: group.as_str().into(),
-                    name: if group.as_str() == "project:" {
-                        "standalone".into()
-                    } else {
-                        group.trim_start_matches("project:").into()
-                    },
-                    subtitle: format!("({})", children.len()).into(),
-                    group: true,
-                    selected: children.iter().all(|r| r.selected),
-                    running,
-                    paused,
-                    expanded,
-                    status: format!("{count}/{} up", children.len()).into(),
-                    tone: if running { 1 } else { 0 },
-                    info: "Compose".into(),
-                    value: format!("{cpu:.1}%").into(),
-                    last: bytes(mem).into(),
-                    ..Default::default()
-                });
-                if expanded {
-                    grouped.append(&mut children);
-                }
-            }
-            rows = grouped;
+        if page == 1 {
+            view.set_selected_in_use(
+                rows.iter().filter(|r| r.selected && r.tone == 1).count() as i32
+            );
+        }
+        if page == 0 && view.get_grouped() {
+            rows = self.group_containers(rows, sort, view.get_desc());
         }
         if slint::Model::iter(&view.get_rows()).ne(rows.iter().cloned()) {
             view.set_rows(model(rows));
         }
+    }
+
+    // The input contains only filtered, sorted containers. Keep their order within
+    // projects and include collapsed children in project actions and selection.
+    fn group_containers(&mut self, rows: Vec<Item>, sort: i32, desc: bool) -> Vec<Item> {
+        let projects: HashMap<_, _> = self
+            .containers
+            .iter()
+            .filter(|c| !c.project.is_empty())
+            .map(|c| (c.id.as_str(), c.project.as_str()))
+            .collect();
+        if projects.is_empty() {
+            return rows;
+        }
+        let mut roots = Vec::new();
+        let mut members = HashMap::<&str, Vec<Item>>::new();
+        for mut row in rows {
+            let Some(&project) = projects.get(row.key.as_str()) else {
+                roots.push(row);
+                continue;
+            };
+            let children = members.entry(project).or_insert_with(|| {
+                roots.push(Item {
+                    name: project.into(),
+                    group: true,
+                    ..Default::default()
+                });
+                Vec::new()
+            });
+            row.child = true;
+            children.push(row);
+        }
+        // A project's name may sort differently from its first matching child.
+        if sort == 0 {
+            roots.sort_by(|a, b| {
+                let order = a.name.to_lowercase().cmp(&b.name.to_lowercase());
+                if desc { order.reverse() } else { order }
+            });
+        }
+        let mut grouped = Vec::new();
+        for root in roots {
+            if !root.group {
+                grouped.push(root);
+                continue;
+            }
+            let mut children = members.remove(root.name.as_str()).unwrap();
+            let key = format!("project:{}", root.name);
+            let expanded = !self.collapsed.contains(&key);
+            self.groups.insert(
+                key.clone(),
+                children.iter().map(|r| r.key.to_string()).collect(),
+            );
+            let total = children.len();
+            let selected = children.iter().filter(|r| r.selected).count();
+            let running = children.iter().filter(|r| r.running).count();
+            let paused = children.iter().filter(|r| r.paused).count();
+            let tone = if running == total {
+                1
+            } else if paused == total {
+                2
+            } else if running + paused == 0 {
+                0
+            } else {
+                4
+            };
+            let stats = children
+                .iter()
+                .filter_map(|r| self.stats.get(r.key.as_str()));
+            let cpu = stats.clone().map(|s| s.cpu).sum::<f64>();
+            let mem = stats.map(|s| s.memory).sum::<u64>();
+            let noun = if total == 1 {
+                "container"
+            } else {
+                "containers"
+            };
+            grouped.push(Item {
+                key: key.into(),
+                subtitle: format!("({total})").into(),
+                selected: selected == total,
+                partial: selected > 0 && selected < total,
+                running: running > 0,
+                paused: paused > 0,
+                expanded,
+                status: format!("{running}/{total} up").into(),
+                hint: format!("{running} of {total} {noun} running").into(),
+                tone,
+                info: "Compose".into(),
+                value: format!("{cpu:.1}%").into(),
+                last: bytes(mem).into(),
+                ..root
+            });
+            if expanded {
+                grouped.append(&mut children);
+            }
+        }
+        grouped
     }
 }
 
@@ -708,6 +798,145 @@ fn numeric(sort: i32, size: u64, count: usize, t: &str) -> f64 {
 #[cfg(test)]
 mod tests {
     use super::*;
+
+    #[test]
+    fn image_usage_counts_ids_once_and_selection_tracks_each_reference() {
+        let image = |id: &str, tag: &str, containers| Image {
+            id: id.into(),
+            repository: "example".into(),
+            tag: tag.into(),
+            size: 100,
+            containers,
+            ..Default::default()
+        };
+        let release = image("one", "stable", 2);
+        let mut data = Data::default();
+        data.replace_images(vec![
+            release.clone(),
+            release.clone(),
+            image("one", "latest", 2),
+            image("two", "test", 0),
+        ]);
+        assert_eq!(data.images.len(), 3);
+        assert_eq!(
+            image_usage(&data.images),
+            ("100 B / 200 B in use  ·  2 images".into(), 0.5)
+        );
+        assert_eq!(image_usage(&[]).1, 0.);
+        data.visible = vec!["example:stable".into(), "example:latest".into()];
+        data.toggle_select("");
+        assert_eq!(data.ids(""), ["example:stable", "example:latest"]);
+        data.replace_images(vec![release, image("new", "latest", 0)]);
+        assert_eq!(data.ids(""), ["example:stable"]);
+        data.replace_images(Vec::new());
+        assert!(data.selected.is_empty());
+    }
+
+    #[test]
+    fn digest_only_references_use_the_repository_and_dangling_images_use_id() {
+        let mut image = Image {
+            id: "sha256:abc".into(),
+            repository: "example".into(),
+            tag: "<none>".into(),
+            digest: "sha256:def".into(),
+            ..Default::default()
+        };
+        assert_eq!(image_ref(&image), "example@sha256:def");
+        image.repository = "<none>".into();
+        assert_eq!(image_ref(&image), "sha256:abc");
+    }
+
+    fn container(id: &str, project: &str) -> Container {
+        Container {
+            id: id.into(),
+            project: project.into(),
+            ..Default::default()
+        }
+    }
+
+    fn row(id: &str, state: &str, selected: bool) -> Item {
+        Item {
+            key: id.into(),
+            name: id.into(),
+            running: state == "running",
+            paused: state == "paused",
+            selected,
+            ..Default::default()
+        }
+    }
+
+    #[test]
+    fn standalone_containers_sort_alongside_projects_and_keep_their_own_selection() {
+        let mut data = Data {
+            containers: vec![
+                container("a", "web"),
+                container("db", ""),
+                container("z", "web"),
+            ],
+            selected: HashSet::from(["a".into(), "db".into()]),
+            ..Default::default()
+        };
+        let rows = data.group_containers(
+            vec![
+                row("a", "running", true),
+                row("db", "exited", true),
+                row("z", "paused", false),
+            ],
+            0,
+            false,
+        );
+        let keys: Vec<_> = rows.iter().map(|r| r.key.as_str()).collect();
+        assert_eq!(keys, ["db", "project:web", "a", "z"]);
+        assert!(rows[0].selected && !rows[0].group && !rows[0].child);
+        assert!(rows[1].group && !rows[1].child && rows[1].partial && !rows[1].selected);
+        assert_eq!(rows[1].hint, "1 of 2 containers running");
+        assert!(rows[2].child && rows[3].child);
+        assert_eq!(data.groups.len(), 1);
+        assert_eq!(data.ids("project:web"), ["a", "z"]);
+        assert_eq!(data.ids("db"), ["db"]);
+        data.toggle_select("project:web");
+        assert!(data.selected.contains("z"));
+        data.toggle_select("project:web");
+        assert_eq!(data.selected, HashSet::from(["db".into()]));
+    }
+
+    #[test]
+    fn collapsed_project_actions_only_include_children_matching_the_filter() {
+        let mut data = Data {
+            containers: vec![container("api", "dev"), container("web", "dev")],
+            collapsed: HashSet::from(["project:dev".into()]),
+            selected: HashSet::from(["api".into()]),
+            ..Default::default()
+        };
+        let rows = data.group_containers(vec![row("api", "running", true)], -1, false);
+        assert_eq!(rows.len(), 1);
+        assert!(rows[0].group && !rows[0].expanded && rows[0].selected && !rows[0].partial);
+        assert_eq!(rows[0].hint, "1 of 1 container running");
+        assert_eq!(data.ids("project:dev"), ["api"]);
+        data.toggle_select("project:dev");
+        assert!(data.selected.is_empty());
+    }
+
+    #[test]
+    fn project_tone_distinguishes_uniform_and_mixed_states() {
+        let mut data = Data {
+            containers: vec![container("a", "app"), container("b", "app")],
+            ..Default::default()
+        };
+        for (a, b, tone) in [
+            ("exited", "created", 0),
+            ("running", "running", 1),
+            ("paused", "paused", 2),
+            ("running", "paused", 4),
+            ("running", "exited", 4),
+            ("paused", "exited", 4),
+        ] {
+            let rows =
+                data.group_containers(vec![row("a", a, false), row("b", b, false)], -1, false);
+            assert_eq!(rows[0].tone, tone, "{a}, {b}");
+            assert!(!rows[0].selected && !rows[0].partial);
+        }
+    }
 
     #[test]
     fn format_resource_columns() {

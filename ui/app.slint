@@ -40,7 +40,7 @@ export component AppWindow inherits Window {
     copy-buffer := TextInput { visible: false; read-only: true; }
     copy(text) => { copy-buffer.text = text; copy-buffer.select-all(); copy-buffer.copy(); copy-buffer.text = ""; }
     // Reclaim keyboard focus when the focused editor is removed from the scene.
-    private property <string> scope-id: "\{View.page}/\{View.dialog}/\{View.tab}/\{View.maximized ? 1 : 0}/\{View.selected}/\{DiskState.stage}";
+    private property <string> scope-id: "\{View.page}/\{View.dialog}/\{View.tab}/\{View.maximized ? 1 : 0}/\{DiskState.stage}";
     changed scope-id => {
         if View.dialog == "" && DiskState.stage == 0 { shortcuts.focus(); }
     }

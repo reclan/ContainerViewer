@@ -69,25 +69,62 @@ component Marker inherits Rectangle {
     in property <Item> item;
     in property <bool> header;
     private property <bool> checked: header ? View.all-selected : item.selected;
-    private property <bool> box: View.page != 0 || hit.has-hover || checked || View.selected > 0;
-    width: 17px; height: 22px;
-    accessible-role: checkbox; accessible-checked: checked;
-    accessible-label: header ? "Select all" : "Select " + item.name;
-    accessible-action-default => { View.action("select", root.header ? "" : root.item.key); }
-    if root.box: Rectangle {
-        width: 12px; height: 12px; border-radius: 2px;
-        border-width: 1px; border-color: Theme.accent; background: root.checked ? Theme.accent : Theme.panel;
+    private property <bool> mixed: header ? View.selected > 0 && !checked : item.partial;
+    private property <bool> leading: View.page == 0 || View.page == 1;
+    private property <bool> enabled: !header || View.rows.length > 0;
+    width: leading ? 34px : 17px; height: 24px;
+    accessible-role: checkbox; accessible-checked: checked; accessible-enabled: enabled;
+    accessible-label: (checked ? "Deselect " : "Select ") + (header ? "all visible rows" :
+        View.page == 1 ? item.key : item.name) + (mixed ? " (partially selected)" : "");
+    accessible-action-default => { if root.enabled { View.action("select", root.header ? "" : root.item.key); } }
+    Rectangle {
+        width: root.leading ? 14px : 12px; height: self.width; border-radius: 3px;
+        border-width: 1px;
+        border-color: root.checked || root.mixed || hit.has-hover ? Theme.accent : Theme.dark ? #8093ab : #78899e;
+        background: root.checked || root.mixed ? Theme.accent : hit.has-hover ? Theme.wash : transparent;
+        opacity: root.enabled ? 1 : 0.45;
         if root.checked: Glyph { size: 11px; source: @image-url("icons/check.svg"); colorize: white; }
-    }
-    if !root.box && !root.header && !root.item.group: Rectangle {
-        width: 7px; height: 7px; border-radius: 4px;
-        background: root.item.tone == 1 ? #10b981 : root.item.tone == 2 ? #f59e0b : root.item.tone == 3 ? #ef4444 : #6b7280;
+        if root.mixed: Rectangle { height: 2px; width: 8px; border-radius: 1px; background: white; }
     }
     hit := TouchArea {
-        mouse-cursor: pointer;
+        enabled: root.enabled; mouse-cursor: pointer;
         clicked => { View.action("select", root.header ? "" : root.item.key); }
     }
     Tooltip { text: @markdown("\{root.accessible-label}"); }
+}
+
+// Keep checkbox, disclosure and status on separate axes even when rows are selected.
+component RowPrefix inherits HorizontalLayout {
+    in property <Item> item;
+    in property <bool> header;
+    width: View.page == 0 ? 78px : 60px;
+    cross-axis-alignment: center;
+    Marker { header: root.header; item: root.item; }
+    if View.page == 0: Rectangle {
+        width: 18px; height: 24px;
+        if root.item.group: Glyph {
+            size: 13px; colorize: Theme.accent;
+            source: root.item.expanded ? @image-url("icons/chevron-down.svg") : @image-url("icons/chevron-right.svg");
+        }
+    }
+    Rectangle {
+        width: 26px; height: 24px;
+        if !root.header: Rectangle {
+            private property <color> ink: root.item.tone == 1 ? (Theme.dark ? #14b8a6 : #008575) :
+                root.item.tone == 2 ? Theme.amber : root.item.tone == 3 ? Theme.red :
+                root.item.tone == 4 ? Theme.accent : Theme.dim;
+            width: 9px; height: 9px; border-radius: 5px;
+            border-width: 1px; border-color: ink;
+            background: root.item.tone == 0 || root.item.tone == 4 ? transparent : ink;
+            if root.item.tone == 4: Rectangle {
+                x: 4px; width: 5px; height: 9px; clip: true;
+                Rectangle { x: -4px; width: 9px; height: 9px; border-radius: 5px; background: Theme.accent; }
+            }
+            accessible-role: text;
+            accessible-label: root.item.hint != "" && (root.item.group || View.page == 1) ? root.item.hint : root.item.status;
+        }
+        if !root.header: Tooltip { text: @markdown("\{root.item.group || View.page == 1 ? root.item.hint : root.item.status}"); }
+    }
 }
 
 component Cell inherits Rectangle {
@@ -96,7 +133,7 @@ component Cell inherits Rectangle {
     in property <bool> header;
     in property <int> column-index;
     private property <bool> pair: View.page == 0 && column-index == 4;
-    private property <bool> marker: !header && ((View.page == 0 && column-index == 0) || (View.page == 4 && column-index == 1));
+    private property <bool> indent: View.page == 0 && column-index == 0 && item.child;
     private property <bool> ports: View.page == 0 && column-index == 3 && item.ports.length > 0;
     private property <string> value: column-index == 0 ? item.name : column-index == 1 ? item.status : column-index == 2 ? item.info :
         column-index == 3 ? item.extra : column-index == 4 ? (pair && item.value != "—" ? item.value + " · " + item.last : item.value) :
@@ -117,9 +154,8 @@ component Cell inherits Rectangle {
         if root.pair: Head { column-index: 5; }
     }
     if !root.header: HorizontalLayout {
-        padding-left: root.marker && View.page == 0 ? 4px : 8px; padding-right: 8px; spacing: 2px; cross-axis-alignment: center;
-        if root.marker && View.page == 0: Marker { item: root.item; }
-        if root.marker && View.page == 4: Rectangle {
+        padding-left: root.indent ? 22px : 8px; padding-right: 8px; spacing: 2px; cross-axis-alignment: center;
+        if View.page == 4 && root.column-index == 1: Rectangle {
             width: 11px;
             Rectangle {
                 x: 0; width: 7px; height: 7px; border-radius: 4px;
@@ -162,15 +198,16 @@ component Row inherits Rectangle {
     in property <bool> header;
     in property <bool> alternate;
     private property <bool> containers: View.page == 0;
+    private property <bool> images: View.page == 1;
+    private property <bool> leading: containers || images;
     private property <bool> active: !header && View.detail-key == item.key;
-    private property <length> actions-width: containers ? max(64px, self.width * 0.07) : View.page == 4 ? 80px : 122px;
+    private property <length> actions-width: containers ? max(64px, self.width * 0.07) : images ? 102px : View.page == 4 ? 80px : 122px;
     // Keep short tables compact. Reserve space for actions even when the buttons are hidden.
     private property <length> name-width: View.name-length * 7.2px + 18px;
-    private property <length> preferred: View.page == 1 ? max(856px, name-width / 0.38) :
-        View.page == 3 ? max(600px, name-width / 0.28) : max(662px, name-width / 0.36);
-    private property <length> columns: containers ? self.width - actions-width : min(preferred, self.width - actions-width);
-    private property <length> table-width: containers ? self.width : columns;
-    private property <bool> reveal: active || area.has-hover || tools.has-hover || View.selected > 0;
+    private property <length> preferred: View.page == 3 ? max(600px, name-width / 0.28) : max(662px, name-width / 0.36);
+    private property <length> columns: leading ? self.width - actions-width : min(preferred, self.width - actions-width);
+    private property <length> table-width: leading ? self.width : columns;
+    private property <bool> reveal: active || area.has-hover || tools.has-hover || (!images && View.selected > 0);
     height: header ? 26px : item.group ? 24px : 28px;
     Rectangle {
         x: 0; width: root.table-width;
@@ -181,18 +218,16 @@ component Row inherits Rectangle {
         x: 0; width: root.table-width;
         clicked => { if !root.header { View.action(root.item.group ? "expand" : "open", root.item.key); } }
     }
-    if root.item.group: HorizontalLayout {
-        x: 0; y: 0; width: 100%; height: 100%;
-        padding-left: 7px; padding-right: 8px; spacing: 4px; cross-axis-alignment: center;
-        Glyph { size: 12px; source: root.item.expanded ? @image-url("icons/chevron-down.svg") : @image-url("icons/chevron-right.svg"); }
-        Label { text: root.item.name; color: Theme.muted; font-size: 11px; font-weight: 600; width: min(self.preferred-width, root.width - 165px); }
-        Label { text: root.item.subtitle; color: Theme.dim; font-size: 11px; }
-        Marker { item: root.item; }
-    }
-    if !root.item.group: HorizontalLayout {
+    HorizontalLayout {
         x: 0; y: 0; width: root.columns; height: 100%; cross-axis-alignment: center;
-        if root.containers: HorizontalLayout {
-            Cell { header: root.header; item: root.item; column-index: 0; width: root.columns * 0.22; }
+        if root.leading: RowPrefix { header: root.header; item: root.item; }
+        if root.item.group: HorizontalLayout {
+            padding-left: 8px; padding-right: 8px; spacing: 6px; cross-axis-alignment: center;
+            Label { text: root.item.name; font-size: 12px; font-weight: 600; width: min(self.preferred-width, root.width - 220px); }
+            Label { text: root.item.subtitle; color: Theme.dim; font-size: 11px; }
+        }
+        if root.containers && !root.item.group: HorizontalLayout {
+            Cell { header: root.header; item: root.item; column-index: 0; width: max(134px, root.columns * 0.21); }
             Cell { header: root.header; item: root.item; column-index: 2; horizontal-stretch: 1; min-width: 0px; }
             Cell { header: root.header; item: root.item; column-index: 1; width: max(81px, root.columns * 0.10); }
             Cell { header: root.header; item: root.item; column-index: 3; width: max(102px, root.columns * 0.15); }
@@ -224,12 +259,15 @@ component Row inherits Rectangle {
     }
     tools := TouchArea {
         x: root.columns; width: root.actions-width; enabled: !root.item.group;
-        if root.header && root.containers: Marker { header: true; }
-        if !root.header && root.containers && !root.item.group: Rectangle {
+        if root.header && root.leading: Label {
+            text: "Actions"; font-size: 10.5px; font-weight: 600; color: Theme.muted;
+            horizontal-alignment: center;
+        }
+        if !root.header && root.leading && !root.item.group: Rectangle {
             opacity: root.reveal ? 1 : 0.72;
             Actions { entry: root.item; padding-right: 8px; }
         }
-        if !root.containers && root.reveal: HorizontalLayout {
+        if !root.leading && root.reveal: HorizontalLayout {
             padding-left: 6px; padding-right: 4px; spacing: 2px; alignment: start; cross-axis-alignment: center;
             Marker { header: root.header; item: root.item; }
             if !root.header: Actions { entry: root.item; }
@@ -290,6 +328,8 @@ component FilterTab inherits Rectangle {
 }
 
 export component TelemetryStrip inherits Rectangle {
+    private property <bool> images: View.page == 1;
+    private property <int> removable: View.selected - (images ? View.selected-in-use : 0);
     background: Theme.alt;
     height: 32px;
     HorizontalLayout {
@@ -309,13 +349,38 @@ export component TelemetryStrip inherits Rectangle {
             }
             if View.metrics.length == 0: Label { text: View.online == 0 ? "Offline" : "Waiting for statistics…"; font-size: 11px; color: Theme.dim; }
         }
+        if root.images && View.selected == 0: HorizontalLayout {
+            spacing: 9px; cross-axis-alignment: center; horizontal-stretch: 0;
+            Rectangle {
+                width: root.width < 620px ? 84px : 136px;
+                height: 5px; border-radius: 2px; background: Theme.strong;
+                Rectangle {
+                    x: 0; width: parent.width * View.image-usage-ratio;
+                    border-radius: 2px; background: Theme.dark ? #14b8a6 : #008575;
+                }
+                Tooltip { text: @markdown("Image sizes count each image ID once. Different images can share layers."); }
+            }
+            Label { text: View.image-usage; font-size: 11.5px; font-weight: 500; }
+        }
         if View.selected > 0: HorizontalLayout {
             spacing: 6px; cross-axis-alignment: center; horizontal-stretch: 0;
             Label { text: "\{View.selected} selected"; font-size: 11.5px; color: Theme.accent; font-weight: 600; }
-            SelectionTools {}
+            if root.images && View.selected-in-use > 0: Label {
+                text: "·  \{View.selected-in-use} in use"; color: Theme.muted; font-size: 11.5px;
+            }
+            Button {
+                label: root.images && View.selected-in-use > 0 && root.removable > 0 ? "Delete unused (\{root.removable})" :
+                    !root.images && root.width < 610px ? "Delete" : "Delete selected";
+                tip: root.removable == 0 ? "All selected images are in use" : "Review and delete \{root.removable} selected";
+                icon: @image-url("icons/trash-2.svg"); size: 13px; height: 24px; inset: 7px;
+                danger: true; flat: true;
+                enabled: root.removable > 0 && !View.busy && !View.loading && View.error == "";
+                clicked => { View.action("delete",""); }
+            }
+            Tool { icon: @image-url("icons/x.svg"); tip: "Deselect all"; clicked => { View.action("clear",""); } }
         }
         Rectangle { horizontal-stretch: 1; }
-        HorizontalLayout {
+        if !root.images: HorizontalLayout {
             spacing: 2px; horizontal-stretch: 0; cross-axis-alignment: center;
             for label[i] in View.filters: FilterTab { label: label; index: i; }
         }
@@ -326,7 +391,7 @@ export component TelemetryStrip inherits Rectangle {
 export component Resources inherits Rectangle {
     background: Theme.panel;
     VerticalLayout {
-        if View.page == 0: TelemetryStrip {}
+        if View.page == 0 || View.page == 1: TelemetryStrip {}
         // Scroll column headers and rows together when zoom leaves too little width.
         columns := ScrollView {
             min-width: 0; min-height: 0; vertical-stretch: 1; vertical-scrollbar-policy: always-off;
@@ -343,7 +408,7 @@ export component Resources inherits Rectangle {
         }
     }
     if View.rows.length == 0: VerticalLayout {
-        x: 0px; y: View.page == 0 ? 58px : 26px; width: 100%; height: parent.height - self.y;
+        x: 0px; y: View.page == 0 || View.page == 1 ? 58px : 26px; width: 100%; height: parent.height - self.y;
         alignment: center; spacing: 10px;
         if View.loading: Spinner { cross-axis-self-alignment: center; }
         if !View.loading: Glyph { cross-axis-self-alignment: center; source: @image-url("icons/search.svg"); size: 23px; }
