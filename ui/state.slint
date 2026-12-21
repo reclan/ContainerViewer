@@ -6,12 +6,37 @@ export struct Item {
 }
 
 export struct Metric { title: string, value: string, detail: string, graph: image }
+export struct ContextItem { name: string, label: string, endpoint: string }
 
 export global View {
     in-out property <int> page;
     in-out property <int> online: -1;
     in-out property <string> engine;
-    in-out property <string> context: "default";
+    in-out property <string> context: "Select context";
+    in-out property <int> generation;
+    in-out property <[ContextItem]> contexts;
+    in-out property <int> context-cursor;
+    in-out property <bool> contexts-loading;
+    in-out property <string> context-error;
+    in-out property <string> connecting;
+    callback list-contexts();
+    callback switch-context(string);
+    in-out property <string> endpoint;
+    in-out property <string> storage-root;
+    in-out property <string> runtime;
+    in-out property <string> version;
+    in-out property <string> host-cpu;
+    in-out property <string> host-mem;
+    in-out property <float> cpu-load;
+    in-out property <float> mem-load;
+    in-out property <string> container-count;
+    in-out property <string> image-count;
+    in-out property <string> volume-count;
+    in-out property <string> build-count;
+    in-out property <string> disk-total;
+    in-out property <bool> can-start;
+    in-out property <bool> can-stop;
+    in-out property <bool> can-restart;
     in-out property <string> last-sync;
     in-out property <string> error;
     in-out property <bool> loading;

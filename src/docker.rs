@@ -9,8 +9,11 @@ mod model;
 mod tests;
 
 pub use actions::*;
-pub use context::{command, terminal_command};
-pub use disk::{disk, volumes};
+pub use context::{
+    DIRECT_HOST_LABEL, Snapshot, command, context_name, contexts, snapshot, switch_context,
+    terminal_command,
+};
+pub use disk::{disk, disk_size, volumes};
 pub use files::{files, read_file};
 pub use model::*;
 
@@ -24,16 +27,28 @@ use serde_json::Value;
 use std::{collections::HashMap, sync::LazyLock};
 
 pub fn info() -> Result<Info> {
+    snapshot().run(read_info)
+}
+
+fn read_info() -> Result<Info> {
     let data = json(&["info", "--format", JSON], 30)?;
-    let context = data["ClientInfo"].s("Context");
+    let (context, endpoint) = context::description(data["ClientInfo"].s("Context"))?;
+    let volume_count = ["Volumes", "VolumeCount"]
+        .iter()
+        .find_map(|key| {
+            data[*key]
+                .as_u64()
+                .and_then(|count| count.try_into().ok())
+                .or_else(|| data.s(key).parse().ok())
+        })
+        .or_else(disk::volume_count);
     Ok(Info {
         version: data.text("ServerVersion"),
-        context: if context.is_empty() {
-            "default"
-        } else {
-            context
-        }
-        .to_owned(),
+        context,
+        endpoint,
+        storage_root: data.text("DockerRootDir"),
+        driver: data.text("Driver"),
+        cgroup_version: data.text("CgroupVersion"),
         name: data.text("Name"),
         os: data.text("OperatingSystem"),
         arch: data.text("Architecture"),
@@ -43,6 +58,7 @@ pub fn info() -> Result<Info> {
         paused: data.count("ContainersPaused"),
         stopped: data.count("ContainersStopped"),
         images: data.count("Images"),
+        volume_count,
     })
 }
 
@@ -134,6 +150,10 @@ fn container(c: &Value, status: &str) -> Container {
 }
 
 pub fn containers() -> Result<Vec<Container>> {
+    snapshot().run(read_containers)
+}
+
+fn read_containers() -> Result<Vec<Container>> {
     let output = run(
         &[
             "container",
@@ -241,6 +261,10 @@ pub fn logs(id: &str, tail: usize, since: &str) -> Result<Vec<LogLine>> {
 }
 
 pub fn images() -> Result<Vec<Image>> {
+    snapshot().run(read_images)
+}
+
+fn read_images() -> Result<Vec<Image>> {
     let data = rows(
         &["image", "ls", "--digests", "--no-trunc", "--format", JSON],
         30,

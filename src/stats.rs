@@ -29,6 +29,10 @@ thread_local! {
     static HISTORIES: RefCell<HashMap<String, History>> = RefCell::default();
 }
 
+pub fn reset() {
+    HISTORIES.with_borrow_mut(HashMap::clear);
+}
+
 fn append(history: &mut History, time: Instant, stats: &Stats, max_gap: Duration) {
     if history
         .back()

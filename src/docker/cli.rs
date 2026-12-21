@@ -20,6 +20,32 @@ pub(super) struct Output {
     pub stderr: String,
 }
 
+pub(super) fn sensitive_uri(uri: &str) -> bool {
+    // User info, query strings and fragments may contain credentials. Treat
+    // encoded separators conservatively instead of decoding untrusted input.
+    static PRIVATE: LazyLock<Regex> =
+        LazyLock::new(|| Regex::new(r"(?i)[@?#]|%(?:40|3f|23|25)").unwrap());
+    PRIVATE.is_match(uri)
+}
+
+fn diagnostic(stderr: &str) -> String {
+    static URI: LazyLock<Regex> =
+        LazyLock::new(|| Regex::new(r#"(?i)\b[a-z][a-z0-9+.-]*://[^\s"<>]+"#).unwrap());
+    let plain = strip_ansi(stderr.trim());
+    // Identify the complete URI before applying the display limit. The '@'
+    // separating credentials from the host may be beyond that limit.
+    URI.replace_all(&plain, |parts: &regex::Captures<'_>| {
+        if sensitive_uri(&parts[0]) {
+            "[redacted URI]".to_owned()
+        } else {
+            parts[0].to_owned()
+        }
+    })
+    .chars()
+    .take(4096)
+    .collect()
+}
+
 // Drain both pipes while the CLI is running. A full stderr pipe can otherwise
 // block a command that is still producing stdout, especially docker logs.
 fn drain(pipe: impl Read + Send + 'static) -> mpsc::Receiver<io::Result<Vec<u8>>> {
@@ -77,7 +103,7 @@ fn execute(
         && (stderr.contains("No such container") || stderr.contains("No such volume"));
     if !status.success() && !vanished {
         // Command arguments may include credentials. Report only the CLI diagnostic.
-        let diagnostic: String = strip_ansi(stderr.trim()).chars().take(4096).collect();
+        let diagnostic = diagnostic(&stderr);
         ensure!(!diagnostic.is_empty(), "Docker command failed ({status}).");
         bail!("{diagnostic}");
     }
@@ -230,4 +256,34 @@ pub(super) fn build_id(value: &str) -> Result<&str> {
         identifier(part, "builder")?;
     }
     Ok(id)
+}
+
+#[cfg(test)]
+mod tests {
+    use super::*;
+
+    #[test]
+    fn diagnostic_redacts_complete_uris_before_truncating() {
+        let password = "x".repeat(5000);
+        let error = format!(
+            "Cannot connect to \x1b[31mssh://alice:{password}@example\x1b[0m or https://host/api?token=secret"
+        );
+        assert_eq!(
+            diagnostic(&error),
+            "Cannot connect to [redacted URI] or [redacted URI]"
+        );
+        assert_eq!(
+            diagnostic("TCP://alice%40example#private"),
+            "[redacted URI]"
+        );
+        assert_eq!(
+            diagnostic("failed: ssh://alice%40example"),
+            "failed: [redacted URI]"
+        );
+        assert_eq!(
+            diagnostic("cannot open unix:///run/docker.sock"),
+            "cannot open unix:///run/docker.sock"
+        );
+        assert_eq!(diagnostic(&password).len(), 4096);
+    }
 }
