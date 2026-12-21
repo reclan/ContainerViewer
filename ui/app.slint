@@ -1,0 +1,99 @@
+import "fonts/Inter.ttf";
+import "fonts/JetBrainsMono.ttf";
+import { Palette } from "std-widgets.slint";
+import { Sidebar, TopBar, StatusBar } from "chrome.slint";
+import { Theme } from "theme.slint";
+import { View } from "state.slint";
+import { Button, Label, Glyph } from "controls.slint";
+import { Resources } from "table.slint";
+import { Inspector } from "inspector.slint";
+import { Modal } from "dialog.slint";
+import { Logs } from "logs.slint";
+import { DiskUsage, DiskState } from "disk.slint";
+export { Theme }
+export { View, Item, Metric } from "state.slint";
+export { LogState, LogEntry, LogSource } from "logs.slint";
+export { DiskState, DiskBucket, DiskEntry } from "disk.slint";
+
+export component AppWindow inherits Window {
+    title: "ContainerViewer"; icon: @image-url("icon.svg");
+    preferred-width: 1400px; preferred-height: 875px; min-width: 850px; min-height: 620px;
+    default-font-family: "Inter"; default-font-size: 13px;
+    background: Theme.bg;
+    private property <bool> narrow: root.width < 940px || View.compact;
+    private property <length> side: root.narrow ? 58px : root.width < 1050px ? 177px : 196px;
+    private property <length> requested: 316px;
+    private property <length> inspector-height: View.detail == "" ? 0px : View.maximized ? workspace.height : min(requested, workspace.height - 146px);
+    changed background => { Palette.color-scheme = Theme.dark ? ColorScheme.dark : ColorScheme.light; }
+    callback copy(string);
+    copy-buffer := TextInput { visible: false; read-only: true; }
+    copy(text) => { copy-buffer.text = text; copy-buffer.select-all(); copy-buffer.copy(); copy-buffer.text = ""; }
+    // Reclaim keyboard focus when the focused editor is removed from the scene.
+    private property <string> scope-id: "\{View.page}/\{View.dialog}/\{View.tab}/\{View.maximized ? 1 : 0}/\{View.selected}/\{DiskState.stage}";
+    changed scope-id => {
+        if View.dialog == "" && DiskState.stage == 0 { shortcuts.focus(); }
+    }
+    forward-focus: shortcuts;
+    shortcuts := FocusScope {
+        capture-key-pressed(e) => {
+            if View.dialog != "" || DiskState.stage != 0 { return reject; }
+            if e.text == Key.F5 || (e.modifiers.control && e.text == "r") { View.refresh(); return accept; }
+            if e.modifiers.control && e.text == "t" { Theme.dark = !Theme.dark; View.persist(); return accept; }
+            if e.text == Key.Escape && View.detail != "" { View.action("back",""); return accept; }
+            if e.text == Key.Return && e.modifiers.control && View.detail != "" { View.maximized = !View.maximized; return accept; }
+            if e.modifiers.control && e.text == "f" && View.page != 5 { View.maximized = false; View.focus-search(); return accept; }
+            reject
+        }
+        VerticalLayout {
+            x: 0; y: 0; width: 100%; height: 100%;
+            TopBar { sidebar-size: root.side; }
+            HorizontalLayout {
+                Sidebar { small: root.narrow; width: root.side; }
+                VerticalLayout {
+                    min-width: 0; horizontal-stretch: 1;
+                    if View.error != "": Rectangle {
+                        height: 38px; background: Theme.red.with-alpha(0.07);
+                        HorizontalLayout {
+                            spacing: 10px; padding-left: 14px; padding-right: 10px; cross-axis-alignment: center;
+                            Glyph { source: @image-url("icons/triangle-alert.svg"); colorize: Theme.red; }
+                            Label { text: View.error; color: Theme.red; Tooltip { text: @markdown("\{View.error}"); } }
+                            Button { label: "Retry"; height: 27px; clicked => { View.refresh(); } }
+                        }
+                    }
+                    workspace := Rectangle {
+                        vertical-stretch: 1; min-height: 0; min-width: 0;
+                        if View.page != 5 && View.page != 2 && !View.maximized: Resources {
+                            y: 0; height: parent.height - root.inspector-height;
+                        }
+                        if View.page == 5: DiskUsage { x: 16px; y: 16px; width: parent.width - 32px; height: parent.height - 32px; }
+                        if View.page == 2: Logs { x: 14px; y: 14px; width: parent.width - 28px; height: parent.height - 28px; }
+                        if View.detail != "": Inspector { y: workspace.height - self.height; height: root.inspector-height; }
+                        if View.detail != "" && !View.maximized: Rectangle {
+                            height: 6px; y: workspace.height - root.inspector-height - 5px;
+                            background: drag.has-hover || drag.pressed ? Theme.accent.with-alpha(0.35) : Theme.soft;
+                            Rectangle { height: 1px; y: 0px; background: Theme.line; }
+                            Rectangle { width: 42px; height: 2px; background: Theme.muted.with-alpha(0.5); border-radius: 1px; }
+                            drag := TouchArea {
+                                mouse-cursor: ns-resize;
+                                moved => { if self.pressed { root.requested = clamp(root.inspector-height + self.pressed-y - self.mouse-y, 235px, workspace.height - 146px); } }
+                                double-clicked => { View.maximized = true; }
+                            }
+                        }
+                    }
+                }
+            }
+            StatusBar { }
+        }
+        if View.notice != "": Rectangle {
+            y: root.height - self.height - 35px; width: min(root.width - 64px, note.preferred-width + 90px);
+            height: max(43px, note.preferred-height + 20px); border-radius: 6px; background: #16223a;
+            HorizontalLayout {
+                cross-axis-alignment: center; padding-left: 14px; padding-right: 8px; spacing: 10px;
+                Glyph { source: View.fail ? @image-url("icons/triangle-alert.svg") : @image-url("icons/circle-check.svg"); colorize: View.fail ? #ff8799 : #45daac; }
+                note := Label { text: View.notice; color: white; wrap: word-wrap; }
+                Button { flat: true; ink: #91a3bf; icon: @image-url("icons/x.svg"); tip: "Dismiss"; clicked => { View.notice = ""; } }
+            }
+        }
+        if View.dialog != "": Modal { }
+    }
+}

@@ -1,0 +1,455 @@
+import { ListView, ScrollView } from "std-widgets.slint";
+import { Theme } from "theme.slint";
+import { View } from "state.slint";
+import { Field, Check } from "controls.slint";
+
+export struct LogSource { id: string, name: string, selected: bool, tint: color }
+export struct LogEntry { timestamp: string, stamp: string, source: string, tint: color, stream: string, message: string }
+
+export global LogState {
+    in-out property <[LogSource]> sources;
+    in-out property <[LogSource]> next-sources;
+    in-out property <[LogEntry]> records;
+    in-out property <[LogEntry]> rows;
+    in-out property <string> only-id;
+    in-out property <string> query;
+    in-out property <string> longest;
+    in-out property <int> time-index;
+    in-out property <int> tail-index: 1;
+    in-out property <int> stream-index;
+    in-out property <int> selection-count;
+    in-out property <string> selection-label;
+    in-out property <string> error;
+    in-out property <string> notice;
+    in-out property <bool> active;
+    in-out property <bool> loading;
+    in-out property <bool> paused;
+    in-out property <bool> tracking: true;
+    in-out property <bool> timestamps: true;
+    in-out property <bool> wrap: true;
+    callback toggle-source(string);
+    callback interrupt();
+    callback fetch(bool);
+    callback filter();
+    callback export-text() -> string;
+    callback save();
+}
+
+component LogButton inherits Rectangle {
+    in property <string> label;
+    in property <string> hint: label;
+    in property <image> icon;
+    in property <bool> dropdown;
+    in property <bool> terminal;
+    in property <bool> checked;
+    in property <bool> enabled: true;
+    private property <bool> hover: click.has-hover;
+    callback clicked();
+
+    height: terminal ? 30px : 32px;
+    border-radius: 5px;
+    background: checked ? (terminal ? #28496d : Theme.tint)
+        : hover && enabled ? (terminal ? #31415a : Theme.soft)
+        : terminal ? transparent : Theme.panel;
+    border-width: terminal ? 0px : 1px;
+    border-color: key.has-focus || checked ? Theme.accent : Theme.line;
+    opacity: enabled ? 1 : 0.5;
+    accessible-role: button;
+    accessible-label: hint;
+    Tooltip { text: @markdown("\{root.hint}"); }
+    accessible-enabled: enabled;
+    accessible-action-default => { if root.enabled { root.clicked(); } }
+    forward-focus: key;
+    private property <color> ink: terminal ? (checked ? #9bd1ff : #d0daee) : (checked ? Theme.accent : Theme.text);
+
+    HorizontalLayout {
+        padding-left: root.label == "" ? 0px : 10px;
+        padding-right: self.padding-left;
+        spacing: 7px;
+        alignment: center;
+        if root.icon.width > 0: Image {
+            source: root.icon;
+            colorize: root.ink;
+            width: 16px;
+            height: 16px;
+            cross-axis-self-alignment: center;
+        }
+        if root.label != "": Text {
+            text: root.label;
+            font-size: root.terminal ? 12px : 13px;
+            font-weight: 500;
+            color: root.ink;
+            overflow: elide;
+            horizontal-stretch: root.dropdown ? 1 : 0;
+            vertical-alignment: center;
+        }
+        if root.dropdown: Image {
+            source: @image-url("icons/chevron-down.svg");
+            colorize: root.ink;
+            width: 14px;
+            height: 14px;
+            cross-axis-self-alignment: center;
+        }
+    }
+    key := FocusScope {
+        enabled: root.enabled;
+        key-pressed(e) => {
+            if e.text == Key.Return || e.text == " " { root.clicked(); return accept; }
+            reject
+        }
+    }
+    click := TouchArea {
+        enabled: root.enabled;
+        mouse-cursor: pointer;
+        clicked => { root.clicked(); }
+    }
+}
+
+component LogOption inherits Rectangle {
+    in property <string> label;
+    in property <bool> selected;
+    callback clicked();
+
+    height: 34px;
+    border-radius: 5px;
+    background: touch.has-hover ? Theme.soft : transparent;
+    accessible-role: checkbox;
+    accessible-label: label;
+    accessible-checked: selected;
+    accessible-action-default => { root.clicked(); }
+    Check {
+        x: 9px;
+        checked: root.selected;
+        clicked => { root.clicked(); }
+    }
+    Text {
+        x: 34px; width: parent.width - 42px;
+        text: root.label;
+        vertical-alignment: center;
+        overflow: elide;
+        color: Theme.text;
+        font-size: 13px;
+    }
+    touch := TouchArea { mouse-cursor: pointer; clicked => { root.clicked(); } }
+}
+
+component LogChoice inherits LogButton {
+    in property <[string]> choices;
+    in property <int> selected;
+    callback chosen(int);
+
+    label: choices[selected];
+    dropdown: true;
+    clicked => { menu.show(); }
+    menu := PopupWindow {
+        y: root.height + 4px;
+        width: max(root.width, 150px);
+        height: 10px + root.choices.length * 34px;
+        close-policy: close-on-click-outside;
+        Rectangle {
+            background: Theme.panel;
+            border-radius: 8px;
+            border-width: 1px; border-color: Theme.line;
+            VerticalLayout {
+                padding: 5px;
+                for choice[i] in root.choices: LogOption {
+                    label: choice;
+                    selected: i == root.selected;
+                    clicked => {
+                        root.chosen(i);
+                        menu.close();
+                    }
+                }
+            }
+        }
+    }
+}
+
+component SourceChoice inherits LogButton {
+    label: LogState.selection-label;
+    hint: LogState.paused ? "Resume to change containers" : self.label;
+    dropdown: true;
+    icon: @image-url("icons/boxes.svg");
+    enabled: !LogState.paused && LogState.sources.length > 0;
+    clicked => { menu.show(); }
+    menu := PopupWindow {
+        y: root.height + 4px;
+        width: 310px;
+        height: 46px + min(LogState.sources.length, 7) * 34px;
+        close-policy: close-on-click-outside;
+        Rectangle {
+            background: Theme.panel;
+            border-radius: 8px;
+            border-width: 1px; border-color: Theme.line;
+            VerticalLayout {
+                padding: 5px;
+                LogOption {
+                    label: "All containers";
+                    selected: LogState.selection-count == LogState.sources.length;
+                    clicked => { LogState.toggle-source(""); }
+                }
+                Rectangle { background: Theme.line; height: 1px; }
+                ScrollView {
+                    content-width: self.visible-width;
+                    content-height: LogState.sources.length * 34px;
+                    min-height: 0px;
+                    VerticalLayout {
+                        alignment: start;
+                        for source in LogState.sources: LogOption {
+                            label: source.name;
+                            selected: source.selected;
+                            clicked => { LogState.toggle-source(source.id); }
+                        }
+                    }
+                }
+            }
+        }
+    }
+}
+
+component LogRow inherits Rectangle {
+    in property <LogEntry> entry;
+    in property <length> available;
+    private property <length> stamp-width: LogState.timestamps ? 147px : 0px;
+    private property <length> name-width: LogState.only-id == "" ? min(184px, available * 0.21) : 0px;
+    private property <length> prefix: 16px + stamp-width + name-width;
+    x: 0px;
+    width: LogState.wrap ? available : max(available, prefix + 74px + detail.preferred-width);
+    height: max(24px, detail.preferred-height + 6px);
+    if LogState.timestamps: Text {
+        x: 16px; y: 3px;
+        width: root.stamp-width;
+        text: root.entry.stamp;
+        Tooltip { text: @markdown("\{root.entry.timestamp}"); }
+        color: #97aac8;
+        font-family: Theme.mono; font-size: 12px;
+    }
+    if LogState.only-id == "": Text {
+        x: 16px + root.stamp-width; y: 3px;
+        width: root.name-width - 12px;
+        text: root.entry.source;
+        Tooltip { text: @markdown("\{root.entry.source}"); }
+        overflow: elide;
+        color: root.entry.tint;
+        font-family: Theme.mono; font-size: 12px;
+    }
+    Text {
+        x: root.prefix; y: 3px; width: 58px;
+        text: root.entry.stream;
+        color: root.entry.stream == "stderr" ? #f4bc74 : #94a6bf;
+        font-family: Theme.mono; font-size: 12px;
+    }
+    detail := TextInput {
+        x: root.prefix + 58px; y: 3px;
+        width: root.width - self.x - 16px;
+        height: self.preferred-height;
+        single-line: false;
+        read-only: true;
+        text: root.entry.message;
+        wrap: LogState.wrap ? word-wrap : no-wrap;
+        color: #dfe9fa;
+        font-family: Theme.mono; font-size: 12px;
+    }
+}
+
+export component Logs inherits Rectangle {
+    private property <bool> playing: !LogState.paused && LogState.tracking;
+    private property <bool> has-lines: LogState.rows.length > 0;
+    private property <[LogEntry]> feed: LogState.rows;
+    private property <bool> wide: self.width >= 840px;
+    private property <bool> compact: self.height < 320px;
+
+    function end() {
+        LogState.tracking = true;
+        if root.has-lines { list.ensure-row-visible(root.feed.length - 1, instant); }
+    }
+    changed feed => { if LogState.tracking { root.end(); } }
+    copy-buffer := TextInput { visible: false; read-only: true; }
+    Timer {
+        running: LogState.notice != "";
+        interval: 2500ms;
+        triggered => { LogState.notice = ""; }
+    }
+
+    VerticalLayout {
+        spacing: root.compact ? 7px : 12px;
+        HorizontalLayout {
+            spacing: 8px;
+            height: 32px;
+            if LogState.only-id == "": SourceChoice { width: root.wide ? 187px : 158px; }
+            LogChoice {
+                width: 125px;
+                enabled: !LogState.paused;
+                hint: LogState.paused ? "Resume to change the time range" : self.label;
+                selected: LogState.time-index;
+                choices: ["All time", "Last 10 min", "Last hour", "Last 6 hours", "Last 24 hours"];
+                chosen(i) => { LogState.time-index = i; LogState.fetch(true); }
+            }
+            LogChoice {
+                width: 115px;
+                selected: LogState.stream-index;
+                choices: ["All streams", "stdout", "stderr"];
+                chosen(i) => { LogState.stream-index = i; LogState.filter(); }
+            }
+            Field {
+                private property <int> serial: View.focus-serial;
+                changed serial => { if View.page == 2 { self.focus(); } }
+                height: 32px;
+                horizontal-stretch: 1;
+                value <=> LogState.query;
+                search: true;
+                hint: "Search logs";
+                edited => { LogState.filter(); }
+            }
+            LogButton {
+                width: 36px;
+                icon: @image-url("icons/refresh-cw.svg");
+                hint: LogState.paused ? "Resume to refresh logs" : "Refresh logs";
+                enabled: !LogState.paused && !LogState.loading && LogState.selection-count > 0;
+                clicked => { root.end(); LogState.fetch(false); }
+            }
+            if View.interval > 0 || LogState.paused: LogButton {
+                width: root.wide ? 101px : 36px;
+                icon: root.playing ? @image-url("icons/pause.svg") : @image-url("icons/play.svg");
+                hint: root.playing ? "Pause" : "Resume";
+                label: root.wide ? self.hint : "";
+                enabled: LogState.selection-count > 0;
+                clicked => {
+                    LogState.paused = root.playing;
+                    if LogState.paused { LogState.interrupt(); }
+                    else { root.end(); LogState.fetch(false); }
+                }
+            }
+        }
+        if LogState.error != "": Text {
+            text: LogState.error;
+            color: Theme.red;
+            font-size: 13px;
+            wrap: word-wrap;
+            max-lines: root.compact ? 1 : 3;
+            Tooltip { text: @markdown("\{LogState.error}"); }
+            overflow: elide;
+        }
+        Rectangle {
+            vertical-stretch: 1;
+            border-radius: 6px;
+            background: #101827;
+            clip: true;
+            bar := Rectangle {
+                y: 0px;
+                height: root.compact ? 38px : 45px;
+                background: #192438;
+                HorizontalLayout {
+                    padding-left: 17px;
+                    padding-right: 12px;
+                    spacing: 6px;
+                    Rectangle {
+                        width: 8px; height: 8px;
+                        cross-axis-self-alignment: center;
+                        border-radius: 4px;
+                        background: View.interval > 0 && root.playing && LogState.selection-count > 0 && LogState.error == "" ? #42dba8 : #9aadc8;
+                    }
+                    Text {
+                        text: LogState.paused ? "Paused" : View.interval == 0 ? "Manual" : !root.playing ? "Paused"
+                            : LogState.selection-count == 0 || (!root.has-lines && LogState.error != "") ? "Idle" : "Live";
+                        color: #eef4ff; font-size: 12px; font-weight: 600; vertical-alignment: center;
+                    }
+                    Rectangle { width: 8px; }
+                    Text {
+                        text: LogState.notice != "" ? LogState.notice : root.feed.length + (root.feed.length == 1 ? " line" : " lines");
+                        color: #b6c6dc; font-size: 12px; vertical-alignment: center;
+                        horizontal-stretch: 1; overflow: elide;
+                    }
+                    LogChoice {
+                        width: 152px;
+                        enabled: !LogState.paused;
+                        hint: LogState.paused ? "Resume to change the line count" : self.label;
+                        terminal: true;
+                        cross-axis-self-alignment: center;
+                        selected: LogState.tail-index;
+                        choices: LogState.only-id == "" ? ["50 / container", "200 / container", "500 / container", "1000 / container"]
+                            : ["50 lines", "200 lines", "500 lines", "1000 lines"];
+                        chosen(i) => { LogState.tail-index = i; LogState.fetch(true); }
+                    }
+                    LogButton {
+                        width: 31px; terminal: true; cross-axis-self-alignment: center;
+                        checked: LogState.timestamps;
+                        icon: @image-url("icons/clock.svg"); hint: "Show timestamps";
+                        clicked => { LogState.timestamps = !LogState.timestamps; if LogState.tracking { root.end(); } }
+                    }
+                    LogButton {
+                        width: 31px; terminal: true; cross-axis-self-alignment: center;
+                        checked: LogState.wrap;
+                        icon: @image-url("icons/wrap-text.svg"); hint: "Wrap lines";
+                        clicked => { LogState.wrap = !LogState.wrap; if LogState.tracking { root.end(); } }
+                    }
+                    LogButton {
+                        width: 31px; terminal: true; cross-axis-self-alignment: center;
+                        icon: @image-url("icons/copy.svg"); hint: "Copy filtered logs";
+                        enabled: root.has-lines;
+                        clicked => {
+                            copy-buffer.text = LogState.export-text();
+                            copy-buffer.select-all();
+                            copy-buffer.copy();
+                            copy-buffer.text = "";
+                            LogState.notice = "Copied";
+                        }
+                    }
+                    LogButton {
+                        width: 31px; terminal: true; cross-axis-self-alignment: center;
+                        icon: @image-url("icons/download.svg"); hint: "Save filtered logs";
+                        enabled: root.has-lines;
+                        clicked => { LogState.save(); }
+                    }
+                }
+            }
+            // The virtual list only instantiates visible rows. Keep the horizontal scroll
+            // range stable when a long message moves out of view.
+            measure := Text {
+                visible: false;
+                text: LogState.longest;
+                font-family: Theme.mono; font-size: 12px;
+            }
+            list := ListView {
+                private property <length> gutter: 90px + (LogState.timestamps ? 147px : 0px)
+                    + (LogState.only-id == "" ? min(184px, self.visible-width * 0.21) : 0px);
+                content-width: LogState.wrap ? self.visible-width : max(self.visible-width, gutter + measure.preferred-width);
+                changed content-width => {
+                    self.content-x = max(self.visible-width - self.content-width, min(self.content-x, 0px));
+                }
+                y: bar.height + 5px;
+                height: parent.height - self.y - 5px;
+                width: parent.width;
+                scrolled => {
+                    if self.content-height + self.content-y <= self.visible-height + 10px {
+                        LogState.tracking = true;
+                    } else if LogState.tracking {
+                        LogState.tracking = false;
+                        LogState.interrupt();
+                    }
+                }
+                for row in root.feed: LogRow { entry: row; available: list.visible-width; }
+            }
+            if !root.has-lines: Text {
+                y: bar.height; height: parent.height - self.y;
+                horizontal-alignment: center; vertical-alignment: center;
+                font-size: 13px; color: #b6c6dc;
+                text: LogState.sources.length == 0 ? "No containers available"
+                    : LogState.selection-count == 0 ? "Select a container to see its logs"
+                    : LogState.loading ? "Loading logs…"
+                    : LogState.error != "" ? "Could not read logs"
+                    : LogState.records.length > 0 ? "No matching log lines"
+                    : "No logs in this time range";
+            }
+            if !LogState.tracking && root.has-lines: LogButton {
+                y: parent.height - 56px;
+                width: 158px;
+                label: "Jump to latest";
+                icon: @image-url("icons/chevron-down.svg");
+                terminal: true;
+                checked: true;
+                clicked => { root.end(); if !LogState.paused { LogState.fetch(false); } }
+            }
+        }
+    }
+}

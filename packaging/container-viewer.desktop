@@ -1,0 +1,13 @@
+[Desktop Entry]
+Type=Application
+Name=ContainerViewer
+GenericName=Docker Engine client
+GenericName[ru]=Клиент Docker Engine
+Comment=Manage Docker containers, images, volumes, builds and disk usage
+Comment[ru]=Управление контейнерами, образами, томами, сборками и дисковым пространством Docker
+Exec=container-viewer
+Icon=container-viewer
+StartupWMClass=container-viewer
+Categories=Development;
+Keywords=Docker;Buildx;Logs;Compose;
+Terminal=false

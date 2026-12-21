@@ -1,0 +1,107 @@
+import { Charts } from "stats.slint";
+import { ScrollView, ListView } from "std-widgets.slint";
+import { Button, Label, Glyph } from "controls.slint";
+import { View } from "state.slint";
+import { Theme } from "theme.slint";
+import { Logs } from "logs.slint";
+
+component Files inherits Rectangle {
+    ListView {
+        horizontal-scrollbar-policy: always-off;
+        for file in View.files: Rectangle {
+            height: 28px;
+            background: hit.has-hover ? Theme.tint : transparent;
+            HorizontalLayout {
+                padding-left: 14px; padding-right: 12px; spacing: 9px;
+                cross-axis-alignment: center;
+                Glyph {
+                    size: 15px; colorize: file.group ? Theme.accent : Theme.muted;
+                    source: file.group ? @image-url("icons/folder.svg") : @image-url("icons/file.svg");
+                }
+                Label { text: file.name; }
+                Label { text: file.info; width: 114px; color: Theme.muted; font-size: 12px; font-family: Theme.mono; }
+                Label { text: file.extra; width: 92px; color: Theme.muted; font-size: 12px; font-family: Theme.mono; }
+            }
+            hit := TouchArea { mouse-cursor: pointer; clicked => { View.action(file.group ? "dir" : "file",file.key); } }
+        }
+    }
+    if View.files.length == 0: Label { text: "This directory is empty"; color: Theme.muted; }
+}
+
+component TextPane inherits Rectangle {
+    clip: true;
+    ScrollView {
+        x: 16px; y: 9px; width: parent.width - 24px; height: parent.height - 15px;
+        content-width: self.visible-width;
+        content-height: content.preferred-height;
+        content := TextInput {
+            x: 0; y: 0; width: parent.visible-width - 12px; height: self.preferred-height;
+            text: View.body; font-family: Theme.mono; font-size: 12px;
+            color: Theme.text; read-only: true; single-line: false;
+            wrap: word-wrap; selection-background-color: Theme.accent;
+        }
+    }
+}
+
+export component Inspector inherits Rectangle {
+    background: Theme.panel;
+    clip: true;
+    VerticalLayout {
+        Rectangle {
+            height: 38px; background: Theme.dark ? #181c23 : #f6f7f9;
+            HorizontalLayout {
+                padding-left: 7px; padding-right: 7px; spacing: 3px; cross-axis-alignment: center;
+                for tab in View.tabs: Rectangle {
+                    height: 38px; width: label.preferred-width + (root.width < 910px ? 14px : 24px);
+                    background: hit.has-hover ? Theme.soft : transparent;
+                    label := Label {
+                        text: tab; font-weight: View.tab == tab ? 650 : 500;
+                        color: View.tab == tab ? Theme.accent : Theme.muted;
+                    }
+                    if View.tab == tab: Rectangle { height: 2px; y: parent.height - 2px; background: Theme.accent; }
+                    hit := TouchArea { mouse-cursor: pointer; clicked => { View.show-tab(tab); } }
+                }
+                Label {
+                    text: View.detail; color: Theme.muted; font-size: 12px; horizontal-alignment: right; horizontal-stretch: 1;
+                    Tooltip { text: @markdown("\{View.detail} \{View.detail-id}"); }
+                }
+                Button {
+                    icon: @image-url("icons/copy.svg"); flat: true; height: 29px; tip: "Copy resource ID or reference";
+                    clicked => { View.action("copy-id",""); }
+                }
+                Button {
+                    icon: View.maximized ? @image-url("icons/minimize-2.svg") : @image-url("icons/maximize-2.svg");
+                    tip: View.maximized ? "Restore panel  ·  Ctrl+Enter" : "Full height  ·  Ctrl+Enter";
+                    height: 29px; flat: true; clicked => { View.maximized = !View.maximized; }
+                }
+                Button {
+                    icon: @image-url("icons/x.svg"); flat: true; height: 29px; tip: "Close  ·  Esc";
+                    clicked => { View.action("back",""); }
+                }
+            }
+        }
+        Rectangle { height: 1px; background: Theme.line; }
+        if View.tab == "Files": HorizontalLayout {
+            height: 38px; spacing: 7px; padding-left: 10px; padding-right: 10px; cross-axis-alignment: center;
+            Button { label: "Up"; height: 27px; icon: @image-url("icons/arrow-up.svg"); clicked => { View.action("up",""); } }
+            Button { label: "List files"; height: 27px; icon: @image-url("icons/folder-open.svg"); clicked => { View.action("dir", View.folder); } }
+            Label { text: View.folder; color: Theme.muted; font-family: Theme.mono; }
+        }
+        if View.tab == "Exec": HorizontalLayout {
+            height: 52px; spacing: 8px; padding-left: 16px; alignment: start; cross-axis-alignment: center;
+            for shell in ["sh","bash","ash","zsh","fish"]: Button {
+                icon: @image-url("icons/terminal.svg"); label: shell; height: 30px;
+                clicked => { View.action("terminal",shell); }
+            }
+        }
+        Rectangle {
+            vertical-stretch: 1;
+            if View.tab == "Logs" && View.page == 0: Logs {
+                x: 12px; y: 10px; width: parent.width - 24px; height: parent.height - 20px;
+            }
+            if View.tab == "Files" && View.body == "": Files { }
+            if View.tab == "Stats" && View.body == "": Charts { }
+            if View.body != "": TextPane { }
+        }
+    }
+}

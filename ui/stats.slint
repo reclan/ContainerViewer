@@ -1,0 +1,145 @@
+import { Theme } from "theme.slint";
+import { Metric, View } from "state.slint";
+import { Label, Glyph } from "controls.slint";
+
+component Tick inherits Label {
+    font-size: 10.5px;
+    height: 14px;
+    color: Theme.muted;
+}
+
+component Trace inherits Image {
+    // Top 120 pixels for compact panes, lower 270 pixels for tall panes.
+    source-clip-y: self.height < 143px ? 0 : 120;
+    source-clip-height: self.height < 143px ? 120 : 270;
+    image-fit: fill;
+    width: 100%;
+    height: 100%;
+}
+
+component Reading inherits Rectangle {
+    in property <Metric> metric;
+    in property <color> ink;
+    preferred-width: contents.preferred-width;
+    horizontal-stretch: 0;
+    contents := HorizontalLayout {
+        cross-axis-alignment: center;
+        spacing: 5px;
+        Rectangle { width: 11px; height: 3px; border-radius: 1.5px; background: root.ink; }
+        Label { text: root.metric.title; font-size: 11px; color: Theme.muted; }
+        Label { text: root.metric.value; font-weight: 600; font-size: 12px; }
+    }
+}
+
+component Plot inherits Rectangle {
+    in property <int> index;
+    in property <image> icon;
+    in property <color> ink;
+    in property <color> secondary;
+    private property <bool> paired: root.index >= 3;
+    private property <Metric> metric: View.charts[root.index];
+    private property <Metric> other: View.charts[root.index + 1];
+    private property <length> head: root.height < 124px ? 27px : 34px;
+    private property <length> side: paired ? 65px : index == 1 ? 57px : 43px;
+    background: Theme.panel;
+    clip: true;
+    HorizontalLayout {
+        y: 0px;
+        height: root.head;
+        padding-left: 12px; padding-right: 12px;
+        cross-axis-alignment: center;
+        spacing: 7px;
+        Glyph { source: root.icon; size: 14px; colorize: root.ink; }
+        Label {
+            text: root.paired ? (root.index == 3 ? "Network" : "Disk I/O")
+                : root.index == 1 && root.width < 305px ? "Memory" : root.metric.title;
+            font-weight: 550; font-size: 12px; horizontal-stretch: 1;
+        }
+        if !root.paired: Label {
+            text: root.metric.value;
+            font-weight: 650; font-size: root.width < 300px ? 12px : 13px;
+            horizontal-alignment: right;
+        }
+        if root.paired: Reading { metric: root.metric; ink: root.ink; }
+        if root.paired: Reading { metric: root.other; ink: root.secondary; }
+    }
+    Tooltip {
+        text: root.paired ? @markdown("\{root.other.detail}") : @markdown("\{root.metric.title}   \{root.metric.value}");
+    }
+
+    Tick { text: root.metric.detail; x: 2px; width: root.side - 7px; y: plot.y - 5px; horizontal-alignment: right; }
+    Tick { text: "0"; x: 2px; width: root.side - 7px; y: plot.y + plot.height - 8px; horizontal-alignment: right; }
+    plot := Rectangle {
+        x: root.side; y: root.head + 3px;
+        width: parent.width - root.side - 14px;
+        height: max(20px, parent.height - root.head - 24px);
+
+        for i in 5: Rectangle {
+            x: i * (parent.width - 1px) / 4;
+            width: 1px;
+            background: Theme.line.with-alpha(i == 0 ? 0.8 : 0.4);
+        }
+        for i in 3: Rectangle {
+            y: i * (parent.height - 1px) / 2;
+            height: 1px;
+            background: Theme.line.with-alpha(i == 2 ? 0.8 : 0.48);
+        }
+        Trace {
+            source: root.metric.graph;
+            colorize: root.ink;
+        }
+        if root.paired: Trace {
+            source: root.other.graph;
+            colorize: root.secondary;
+        }
+        if root.paired && root.metric.graph.width == 0 && root.other.graph.width == 0: Label {
+            text: "Waiting for the next sample…";
+            font-size: 11px;
+            color: Theme.muted;
+        }
+    }
+    Tick { x: plot.x; y: plot.y + plot.height + 2px; text: "−2m"; }
+    Tick { x: plot.x + (plot.width - self.width) / 2; y: plot.y + plot.height + 2px; text: "−1m"; }
+    Tick { x: plot.x + plot.width - self.width; y: plot.y + plot.height + 2px; text: "Latest"; }
+}
+
+export component Charts inherits Rectangle {
+    background: Theme.line;
+    clip: true;
+    if View.charts.length == 7: VerticalLayout {
+        spacing: 1px;
+        HorizontalLayout {
+            spacing: 1px;
+            Plot { index: 0; icon: @image-url("icons/cpu.svg"); ink: Theme.accent; }
+            Plot { index: 1; icon: @image-url("icons/memory-stick.svg"); ink: Theme.dark ? #b59af9 : #8053ca; }
+            Plot { index: 2; icon: @image-url("icons/activity.svg"); ink: Theme.green; }
+        }
+        HorizontalLayout {
+            spacing: 1px;
+            Plot {
+                index: 3; icon: @image-url("icons/network.svg");
+                ink: Theme.accent; secondary: Theme.green;
+            }
+            Plot {
+                index: 5; icon: @image-url("icons/hard-drive.svg");
+                ink: Theme.dark ? #b59af9 : #8053ca; secondary: Theme.amber;
+            }
+        }
+    }
+    if View.charts.length < 7: Rectangle {
+        background: Theme.panel;
+        VerticalLayout {
+            alignment: center; spacing: 7px;
+            Glyph { source: @image-url("icons/activity.svg"); size: 23px; cross-axis-self-alignment: center; }
+            Label {
+                text: View.charts.length == 1 ? View.charts[0].title : "Waiting for container statistics…";
+                horizontal-alignment: center; font-weight: 550;
+            }
+            Label {
+                text: View.charts.length == 1 ? "Statistics are available while the container is running."
+                    : "Refresh to request the latest Docker sample.";
+                horizontal-alignment: center; color: Theme.muted; font-size: 12px;
+            }
+        }
+    }
+}
