@@ -1,0 +1,305 @@
+#![recursion_limit = "512"]
+slint::include_modules!();
+pub use container_viewer::docker;
+mod details;
+mod disk;
+mod logs;
+mod operations;
+mod resources;
+mod stats;
+mod volume_tools;
+use resources::{Data, page_config};
+use serde::{Deserialize, Serialize};
+use slint::{ComponentHandle, Model, Timer, TimerMode};
+use std::{cell::RefCell, path::PathBuf, rc::Rc, time::Duration};
+
+type State = Rc<RefCell<Data>>;
+
+#[derive(Serialize, Deserialize)]
+struct Settings {
+    dark: bool,
+    grouped: bool,
+    compact: bool,
+    interval: i32,
+}
+fn prefs_path() -> Option<PathBuf> {
+    let dir = std::env::var_os("XDG_CONFIG_HOME")
+        .filter(|p| !p.is_empty())
+        .map(PathBuf::from)
+        .or_else(|| std::env::var_os("HOME").map(|p| PathBuf::from(p).join(".config")))?;
+    Some(dir.join("container-viewer/settings.json"))
+}
+fn persist(ui: &AppWindow) {
+    let view = ui.global::<View>();
+    let p = Settings {
+        dark: ui.global::<Theme>().get_dark(),
+        grouped: view.get_grouped(),
+        compact: view.get_compact(),
+        interval: view.get_interval(),
+    };
+    if let Some(path) = prefs_path() {
+        let result = std::fs::create_dir_all(path.parent().unwrap())
+            .and_then(|_| std::fs::write(path, serde_json::to_vec_pretty(&p)?));
+        if let Err(e) = result {
+            notice(ui, &format!("Could not save settings: {e}"), true);
+        }
+    }
+}
+
+fn notice(ui: &AppWindow, text: &str, fail: bool) {
+    let view = ui.global::<View>();
+    view.set_fail(fail);
+    let text = text.chars().take(450).collect::<String>();
+    view.set_notice(text.as_str().into());
+    let weak = ui.as_weak();
+    Timer::single_shot(Duration::from_secs(if fail { 9 } else { 3 }), move || {
+        if let Some(ui) = weak.upgrade() {
+            let v = ui.global::<View>();
+            if v.get_notice() == text.as_str() {
+                v.set_notice("".into());
+            }
+        }
+    });
+}
+
+// Blocking Docker calls run in the worker pool. Only the UI thread accesses Slint and Data.
+fn work<R: Send + 'static>(
+    ui: &AppWindow,
+    task: impl FnOnce() -> R + Send + 'static,
+    then: impl FnOnce(&AppWindow, R) + 'static,
+) {
+    let weak = ui.as_weak();
+    slint::spawn_local(async move {
+        let result = blocking::unblock(task).await;
+        if let Some(ui) = weak.upgrade() {
+            then(&ui, result);
+        }
+    })
+    .expect("Slint event loop is unavailable");
+}
+
+fn measure(ui: &AppWindow, data: &State) {
+    if data.borrow().measuring {
+        return;
+    }
+    data.borrow_mut().measuring = true;
+    let data = data.clone();
+    work(ui, docker::stats, move |ui, result| {
+        let mut data = data.borrow_mut();
+        data.measuring = false;
+        match result {
+            Ok(items) => {
+                data.stats_error.clear();
+                data.stats = items.into_iter().map(|s| (s.id.clone(), s)).collect();
+                data.metrics(ui);
+            }
+            Err(e) => {
+                data.stats_error = e.to_string();
+                data.stats.clear();
+                ui.global::<View>().set_metrics(Default::default());
+            }
+        }
+        data.render(ui);
+        stats::record(ui, &data.stats);
+        let view = ui.global::<View>();
+        if view.get_tab() == "Stats" {
+            view.set_body(data.stats_error.as_str().into());
+        }
+    });
+}
+
+enum PageData {
+    Containers(Vec<docker::Container>),
+    Images(Vec<docker::Image>),
+    Volumes(Vec<docker::Volume>),
+    Builds(Vec<docker::Build>),
+    Disk,
+}
+fn refresh(ui: &AppWindow, state: &State, force: bool) {
+    let view = ui.global::<View>();
+    if view.get_loading() && !force {
+        return;
+    }
+    let page = view.get_page();
+    if page == 5 {
+        disk::refresh(ui);
+    }
+    measure(ui, state);
+    let revision = {
+        let mut data = state.borrow_mut();
+        data.request += 1;
+        data.request
+    };
+    let state = state.clone();
+    view.set_loading(true);
+    work(
+        ui,
+        move || {
+            let info = docker::info();
+            let data = match page {
+                0 | 2 => docker::containers().map(PageData::Containers),
+                1 => docker::images().map(PageData::Images),
+                3 => docker::volumes().map(PageData::Volumes),
+                4 => docker::builds().map(PageData::Builds),
+                _ => Ok(PageData::Disk),
+            };
+            (info, data)
+        },
+        move |ui, (engine, result)| {
+            let view = ui.global::<View>();
+            let mut data = state.borrow_mut();
+            if data.request != revision || page != view.get_page() {
+                return;
+            }
+            view.set_loading(false);
+            view.set_online(if engine.is_ok() { 1 } else { 0 });
+            let mut error = String::new();
+            match engine {
+                Ok(info) => {
+                    view.set_context(info.context.as_str().into());
+                    view.set_engine(format!("Docker {}", info.version).into());
+                    data.engine = info;
+                }
+                Err(e) => {
+                    error = e.to_string();
+                    view.set_engine("Unavailable".into());
+                }
+            }
+            if view.get_page() != 0 && view.get_online() == 1 {
+                view.set_summary(
+                    format!(
+                        "{} running   ·   {} containers",
+                        data.engine.running,
+                        data.engine.running + data.engine.paused + data.engine.stopped
+                    )
+                    .into(),
+                );
+            }
+            match result {
+                Ok(items) => {
+                    view.set_last_sync(chrono::Local::now().format("%H:%M:%S").to_string().into());
+                    match items {
+                        PageData::Containers(v) => {
+                            data.containers = v;
+                            if page == 2 || view.get_tab() == "Logs" {
+                                logs::refresh(ui, &data.containers, view.get_detail_key().as_str());
+                            }
+                        }
+                        PageData::Images(v) => data.images = v,
+                        PageData::Volumes(v) => data.volumes = v,
+                        PageData::Builds(v) => data.builds = v,
+                        PageData::Disk => {}
+                    }
+                }
+                Err(e) => {
+                    error = e.to_string();
+                }
+            }
+            view.set_error(error.into());
+            data.render(ui);
+            if page == 0 && !data.initial_inspector_shown && view.get_error().is_empty() {
+                data.initial_inspector_shown = true;
+                if let Some(first) = view.get_rows().iter().find(|r| r.running && !r.group) {
+                    drop(data);
+                    operations::handle(ui, &state, "Stats", first.key.as_str());
+                }
+            }
+        },
+    );
+}
+
+fn navigate(ui: &AppWindow, state: &State, page: i32) {
+    let view = ui.global::<View>();
+    ui.global::<DiskState>().set_stage(0);
+    operations::close_detail(ui);
+    view.set_error("".into());
+    view.set_query("".into());
+    view.set_filter(0);
+    view.set_sort_column(-1);
+    view.set_page(page);
+    page_config(&view);
+    state.borrow_mut().selected.clear();
+    state.borrow_mut().render(ui);
+    refresh(ui, state, true);
+}
+
+fn main() -> anyhow::Result<()> {
+    let ui = AppWindow::new()?;
+    let view = ui.global::<View>();
+    if let Some(p) = prefs_path()
+        .and_then(|f| std::fs::read(f).ok())
+        .and_then(|b| serde_json::from_slice::<Settings>(&b).ok())
+    {
+        ui.global::<Theme>().set_dark(p.dark);
+        view.set_compact(p.compact);
+        view.set_grouped(p.grouped);
+        if matches!(p.interval, 0 | 2 | 5 | 10 | 30) {
+            view.set_interval(p.interval);
+        }
+    }
+    let state = State::default();
+    disk::init(&ui);
+    logs::init(&ui);
+    macro_rules! listen{
+        ($handler:ident,|$ui:ident,$data:ident $(,$arg:ident)*| $body:expr) => {{
+            let weak=ui.as_weak();
+            let $data=state.clone();
+            view.$handler(move |$($arg),*|{if let Some($ui)=weak.upgrade(){$body}});
+        }}
+    }
+    listen!(on_navigate, |win, data, p| navigate(&win, &data, p));
+    listen!(on_update, |win, data| data.borrow_mut().render(&win));
+    listen!(on_refresh, |win, data| {
+        let v = win.global::<View>();
+        if !v.get_loading() {
+            let tab = v.get_tab();
+            if matches!(
+                tab.as_str(),
+                "Overview" | "Inspect" | "Mounts" | "Layers" | "Containers"
+            ) || (v.get_page() == 4 && tab == "Logs")
+            {
+                details::open(&win, &tab);
+            }
+            refresh(&win, &data, true);
+        }
+    });
+    listen!(on_submit, |win, data| operations::submit(&win, &data));
+    listen!(on_sort, |win, data, col| {
+        let v = win.global::<View>();
+        v.set_desc(v.get_sort_column() == col && !v.get_desc());
+        v.set_sort_column(col);
+        data.borrow_mut().render(&win);
+    });
+    listen!(on_action, |win, data, action, key| operations::handle(
+        &win, &data, &action, &key
+    ));
+    listen!(on_show_tab, |win, data, tab| operations::tab(
+        &win, &data, &tab
+    ));
+    listen!(on_persist, |win, _data| persist(&win));
+    let timer = Timer::default();
+    let weak = ui.as_weak();
+    let snapshot = state.clone();
+    let mut tick = 0;
+    timer.start(TimerMode::Repeated, Duration::from_secs(1), move || {
+        let Some(ui) = weak.upgrade() else { return };
+        let view = ui.global::<View>();
+        let interval = view.get_interval();
+        if interval == 0 {
+            tick = 0;
+            return;
+        }
+        tick += 1;
+        let slow = matches!(view.get_page(), 3 | 5);
+        if interval > 0 && tick >= if slow { interval.max(30) } else { interval } {
+            tick = 0;
+            if view.get_dialog().is_empty() && !view.get_busy() {
+                refresh(&ui, &snapshot, false);
+            }
+        }
+    });
+    ui.show()?;
+    navigate(&ui, &state, 0);
+    slint::run_event_loop()?;
+    Ok(())
+}

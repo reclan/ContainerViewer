@@ -1,0 +1,336 @@
+//! Synchronous Docker Engine operations. Invoke from a worker, never the UI thread.
+mod actions;
+mod cli;
+mod disk;
+mod files;
+mod model;
+#[cfg(test)]
+mod tests;
+
+pub use actions::*;
+pub use disk::{disk, volumes};
+pub use files::{files, read_file};
+pub use model::*;
+
+use anyhow::{Result, bail, ensure};
+use cli::{
+    Fields, JSON, build_id, bytes, identifier, image_ref, inspect_many, iso, json, rows, run,
+    strip_ansi,
+};
+use regex::Regex;
+use serde_json::Value;
+use std::{collections::HashMap, sync::LazyLock};
+
+pub fn info() -> Result<Info> {
+    let data = json(&["info", "--format", JSON], 30)?;
+    let context = data["ClientInfo"].s("Context");
+    Ok(Info {
+        version: data.text("ServerVersion"),
+        context: if context.is_empty() {
+            "default"
+        } else {
+            context
+        }
+        .to_owned(),
+        name: data.text("Name"),
+        os: data.text("OperatingSystem"),
+        arch: data.text("Architecture"),
+        cpus: data.count("NCPU"),
+        memory: data["MemTotal"].as_u64().unwrap_or_default(),
+        running: data.count("ContainersRunning"),
+        paused: data.count("ContainersPaused"),
+        stopped: data.count("ContainersStopped"),
+        images: data.count("Images"),
+    })
+}
+
+pub fn inspect(kind: &str, id: &str) -> Result<Value> {
+    let id = match kind {
+        "image" => image_ref(id)?,
+        "container" | "volume" => identifier(id, kind)?,
+        "build" => {
+            return json(
+                &[
+                    "buildx",
+                    "history",
+                    "inspect",
+                    "--format",
+                    "json",
+                    "--",
+                    build_id(id)?,
+                ],
+                30,
+            );
+        }
+        _ => bail!("Unknown resource type."),
+    };
+    let mut result = json(&[kind, "inspect", "--", id], 30)?;
+    ensure!(result[0].is_object(), "Docker did not return a {kind}.");
+    Ok(result[0].take())
+}
+
+fn published_ports(container: &Value) -> Vec<Port> {
+    let current = container["NetworkSettings"]["Ports"].as_object();
+    // Stopped containers may have configured bindings but no active endpoints.
+    let bindings = current
+        .filter(|ports| !ports.is_empty())
+        .or_else(|| container["HostConfig"]["PortBindings"].as_object());
+    let mut ports = Vec::new();
+    for (key, values) in bindings.into_iter().flatten() {
+        let Some((target, protocol)) = key.split_once('/') else {
+            continue;
+        };
+        let Ok(private) = target.parse() else {
+            continue;
+        };
+        for port in values.as_array().into_iter().flatten() {
+            let Ok(public) = port.s("HostPort").parse() else {
+                continue;
+            };
+            if public == 0 {
+                continue;
+            }
+            let host = port.s("HostIp");
+            ports.push(Port {
+                host: if host.is_empty() { "0.0.0.0" } else { host }.to_owned(),
+                private,
+                public,
+                protocol: protocol.to_owned(),
+            });
+        }
+    }
+    ports
+}
+
+fn container(c: &Value, status: &str) -> Container {
+    let config = &c["Config"];
+    Container {
+        id: c.text("Id"),
+        name: c.s("Name").trim_start_matches('/').to_owned(),
+        image: config.text("Image"),
+        image_id: c.text("Image"),
+        state: c["State"].text("Status"),
+        status: status.to_owned(),
+        health: c["State"]["Health"].text("Status"),
+        created: iso(c.s("Created")),
+        started: iso(c["State"].s("StartedAt")),
+        project: config["Labels"].text("com.docker.compose.project"),
+        service: config["Labels"].text("com.docker.compose.service"),
+        ports: published_ports(c),
+        mounts: c
+            .list("Mounts")
+            .iter()
+            .map(|m| Mount {
+                name: m.text("Name"),
+                source: m.text("Source"),
+                destination: m.text("Destination"),
+                r#type: m.text("Type"),
+                rw: m["RW"].as_bool().unwrap_or_default(),
+            })
+            .collect(),
+    }
+}
+
+pub fn containers() -> Result<Vec<Container>> {
+    let output = run(
+        &[
+            "container",
+            "ls",
+            "--all",
+            "--no-trunc",
+            "--format",
+            "{{.ID}} {{.Status}}",
+        ],
+        30,
+    )?;
+    let rows: Vec<_> = output
+        .stdout
+        .lines()
+        .filter_map(|line| line.split_once(' '))
+        .collect();
+    let ids: Vec<_> = rows.iter().map(|&(id, _)| id).collect();
+    let statuses: HashMap<_, _> = rows.into_iter().collect();
+    let objects = inspect_many("container", &ids)?;
+    Ok(objects
+        .iter()
+        .map(|c| {
+            let status = statuses
+                .get(c.s("Id"))
+                .copied()
+                .unwrap_or(c["State"].s("Status"));
+            container(c, status)
+        })
+        .collect())
+}
+
+fn parse_stats(row: &Value) -> Stats {
+    let pair = |value: &str| {
+        value
+            .split_once('/')
+            .map(|(a, b)| (bytes(a), bytes(b)))
+            .unwrap_or_default()
+    };
+    let percent = |value: &str| value.trim_end_matches('%').parse().unwrap_or_default();
+    let (memory, limit) = pair(row.s("MemUsage"));
+    let (net_in, net_out) = pair(row.s("NetIO"));
+    let (block_in, block_out) = pair(row.s("BlockIO"));
+    Stats {
+        id: row.text("ID"),
+        cpu: percent(row.s("CPUPerc")),
+        memory,
+        limit,
+        memory_percent: percent(row.s("MemPerc")),
+        net_in,
+        net_out,
+        block_in,
+        block_out,
+        pids: row.count("PIDs"),
+    }
+}
+
+pub fn stats() -> Result<Vec<Stats>> {
+    let data = rows(
+        &["stats", "--no-stream", "--no-trunc", "--format", JSON],
+        30,
+    )?;
+    Ok(data.iter().map(parse_stats).collect())
+}
+
+fn merge_logs(stdout: &str, stderr: &str) -> Vec<LogLine> {
+    let mut lines = Vec::new();
+    for (text, stream) in [(stdout, "stdout"), (stderr, "stderr")] {
+        for line in text.lines() {
+            let (timestamp, message) = line
+                .split_once(' ')
+                .filter(|(t, _)| t.ends_with('Z') && t.contains('T'))
+                .unwrap_or(("", line));
+            lines.push(LogLine {
+                timestamp: timestamp.to_owned(),
+                stream: stream.to_owned(),
+                message: strip_ansi(message),
+            });
+        }
+    }
+    // Docker emits RFC 3339 UTC with nine fractional digits. Preserve sub-millisecond ordering.
+    lines.sort_by(|a, b| a.timestamp.cmp(&b.timestamp));
+    lines
+}
+
+pub fn logs(id: &str, tail: usize, since: &str) -> Result<Vec<LogLine>> {
+    static RANGE: LazyLock<Regex> =
+        LazyLock::new(|| Regex::new(r"^(?:[0-9]+(?:\.[0-9]+)?|(?:[0-9]+[hms])+)$").unwrap());
+    ensure!(
+        (1..=10_000).contains(&tail),
+        "Choose between 1 and 10,000 log lines."
+    );
+    let limit = tail.to_string();
+    let mut args = vec!["container", "logs", "--timestamps", "--tail", &limit];
+    if !since.is_empty() {
+        ensure!(
+            since.len() <= 64
+                && (RANGE.is_match(since) || chrono::DateTime::parse_from_rfc3339(since).is_ok()),
+            "Invalid log time range."
+        );
+        args.extend(["--since", since]);
+    }
+    args.extend(["--", identifier(id, "container")?]);
+    let output = run(&args, 30)?;
+    Ok(merge_logs(&output.stdout, &output.stderr))
+}
+
+pub fn images() -> Result<Vec<Image>> {
+    let data = rows(
+        &["image", "ls", "--digests", "--no-trunc", "--format", JSON],
+        30,
+    )?;
+    // Older Docker versions display N/A in the Containers column.
+    let mut usage = HashMap::new();
+    if data
+        .iter()
+        .any(|i| i.s("Containers").parse::<usize>().is_err())
+    {
+        for c in containers()? {
+            *usage.entry(c.image_id).or_insert(0) += 1;
+        }
+    }
+    Ok(data
+        .iter()
+        .map(|row| Image {
+            id: row.text("ID"),
+            repository: row.text("Repository"),
+            tag: row.text("Tag"),
+            digest: row.text("Digest"),
+            created: iso(row.s("CreatedAt")),
+            size: bytes(row.s("Size")),
+            containers: usage
+                .get(row.s("ID"))
+                .copied()
+                .unwrap_or_else(|| row.count("Containers")),
+        })
+        .collect())
+}
+
+pub fn image_history(id: &str) -> Result<Vec<Layer>> {
+    let data = rows(
+        &[
+            "image",
+            "history",
+            "--no-trunc",
+            "--format",
+            JSON,
+            "--",
+            image_ref(id)?,
+        ],
+        30,
+    )?;
+    Ok(data
+        .iter()
+        .map(|row| Layer {
+            id: row.text("ID"),
+            created: iso(row.s("CreatedAt")),
+            created_by: row.text("CreatedBy"),
+            size: bytes(row.s("Size")),
+            comment: row.text("Comment"),
+        })
+        .collect())
+}
+
+pub fn builds() -> Result<Vec<Build>> {
+    let data = rows(
+        &["buildx", "history", "ls", "--format", "json", "--no-trunc"],
+        30,
+    )?;
+    Ok(data
+        .iter()
+        .map(|row| Build {
+            ref_id: row.text("ref"),
+            name: if row.s("name").is_empty() {
+                row.text("ref")
+            } else {
+                row.text("name")
+            },
+            status: row.text("status"),
+            created: iso(row.s("created_at")),
+            completed: iso(row.s("completed_at")),
+            total_steps: row.count("total_steps"),
+            completed_steps: row.count("completed_steps"),
+            cached_steps: row.count("cached_steps"),
+        })
+        .collect())
+}
+
+pub fn build_logs(ref_id: &str) -> Result<String> {
+    let output = run(
+        &[
+            "buildx",
+            "history",
+            "logs",
+            "--progress",
+            "plain",
+            "--",
+            build_id(ref_id)?,
+        ],
+        30,
+    )?;
+    Ok(strip_ansi(&(output.stdout + &output.stderr)))
+}

@@ -1,0 +1,249 @@
+import { ListView, Spinner } from "std-widgets.slint";
+import { Theme } from "theme.slint";
+import { View, Item } from "state.slint";
+import { Button, Label, Glyph, Check, Field, Badge } from "controls.slint";
+
+component Tool inherits Button {
+    height: 29px; width: 29px; inset: 5px; size: 15px; flat: true;
+    enabled: !View.busy;
+}
+
+component Actions inherits HorizontalLayout { cross-axis-alignment: center;
+    in property <Item> entry;
+    spacing: 1px; alignment: end;
+    if View.page == 0: Tool {
+        icon: root.entry.running ? @image-url("icons/square.svg") : @image-url("icons/play.svg");
+        tip: root.entry.running ? "Stop" : root.entry.paused ? "Resume" : "Start";
+        ink: root.entry.running ? Theme.muted : Theme.green;
+        clicked => { View.action(root.entry.running ? "stop" : root.entry.paused ? "unpause" : "start", root.entry.key); }
+    }
+    if View.page == 0: Tool {
+        icon: @image-url("icons/rotate-cw.svg"); tip: "Restart"; clicked => { View.action("restart", root.entry.key); }
+    }
+    if View.page == 0: Tool {
+        icon: @image-url("icons/pause.svg"); tip: "Pause"; enabled: root.entry.running && !View.busy;
+        clicked => { View.action("pause", root.entry.key); }
+    }
+    if View.page == 1: Tool {
+        icon: @image-url("icons/play.svg"); tip: "Run image"; ink: Theme.accent;
+        clicked => { View.action("run", root.entry.key); }
+    }
+    if View.page == 1: Tool {
+        icon: @image-url("icons/tag.svg"); tip: "Tag image";
+        clicked => { View.action("tag", root.entry.key); }
+    }
+    if View.page == 3: Tool {
+        icon: @image-url("icons/copy.svg"); tip: "Clone volume"; clicked => { View.action("clone",root.entry.key); }
+    }
+    if View.page == 3: Tool {
+        icon: @image-url("icons/download.svg"); tip: "Export volume"; clicked => { View.action("export",root.entry.key); }
+    }
+    if !root.entry.group: Tool {
+        icon: View.page == 0 || View.page == 4 ? @image-url("icons/scroll-text.svg") : @image-url("icons/code-xml.svg");
+        tip: View.page == 0 || View.page == 4 ? "View logs" : "Inspect";
+        clicked => { View.action(View.page == 0 || View.page == 4 ? "Logs" : "Inspect", root.entry.key); }
+    }
+    Tool {
+        icon: @image-url("icons/trash-2.svg"); tip: "Delete"; danger: true;
+        enabled: !View.busy && !(View.page == 0 && (root.entry.running || root.entry.paused));
+        clicked => { View.action("delete", root.entry.key); }
+    }
+}
+
+component Head inherits Rectangle {
+    in property <int> column-index;
+    property <bool> active: View.sort-column == column-index;
+    HorizontalLayout { cross-axis-alignment: center;
+        spacing: 4px;
+        Label { text: View.headings[root.column-index]; color: root.active || area.has-hover ? Theme.accent : Theme.muted; font-size: 12px; font-weight: 600; horizontal-stretch: 0; }
+        if root.active || area.has-hover: Glyph {
+            source: !root.active ? @image-url("icons/arrow-up-down.svg") : View.desc ? @image-url("icons/arrow-down.svg") : @image-url("icons/arrow-up.svg");
+            size: 12px; colorize: Theme.accent;
+        }
+        Rectangle { horizontal-stretch: 1; }
+    }
+    area := TouchArea { mouse-cursor: pointer; clicked => { View.sort(root.column-index); } }
+}
+
+component Row inherits Rectangle {
+    in property <Item> item;
+    in property <bool> header;
+    private property <bool> containers: View.page == 0;
+    private property <bool> wide: self.width >= 915px;
+    in property <bool> alternate;
+    private property <bool> active: !header && View.detail-key == item.key;
+    height: header ? 32px : item.group ? 33px : containers ? 39px : 46px;
+    background: header || item.group ? Theme.soft : item.selected || active ? Theme.tint : area.has-hover ? Theme.tint.with-alpha(0.6) : alternate ? Theme.bg : Theme.panel;
+    if root.active: Rectangle { x: 0; width: 3px; background: Theme.accent; }
+    area := TouchArea {
+        enabled: !root.header;
+        clicked => { View.action(root.item.group ? "expand" : "open", root.item.key); }
+    }
+    HorizontalLayout { cross-axis-alignment: center;
+        x: 0; y: 0; width: 100%; height: 100%;
+        padding-left: 16px; padding-right: 13px; spacing: 10px;
+        Check {
+            checked: root.header ? View.all-selected : root.item.selected;
+            clicked => { View.action("select",root.header ? "" : root.item.key); }
+        }
+        Rectangle {
+            horizontal-stretch: 7; min-width: 0; preferred-width: 0px;
+            if root.header: Head { column-index: 0; }
+            if !root.header: HorizontalLayout { cross-axis-alignment: center;
+                padding-left: root.item.child ? 20px : 0px; spacing: 8px;
+                if root.item.group: Glyph {
+                    size: 14px; source: root.item.expanded ? @image-url("icons/chevron-down.svg") : @image-url("icons/chevron-right.svg");
+                }
+                Glyph {
+                    source: root.item.group ? @image-url("icons/boxes.svg") : root.containers ? @image-url("icons/box.svg") :
+                        View.page == 1 ? @image-url("icons/layers.svg") : View.page == 3 ? @image-url("icons/database.svg") : @image-url("icons/hammer.svg");
+                    size: 17px; colorize: root.item.group ? Theme.accent : Theme.muted;
+                }
+                VerticalLayout {
+                    alignment: center; spacing: 2px;
+                    Label { text: root.item.name; Tooltip { text: @markdown("\{root.item.name}  \n\{root.item.subtitle}"); } font-weight: root.item.group ? 640 : 550; }
+                    if !root.containers && root.item.subtitle != "": Label {
+                        text: root.item.subtitle; color: Theme.muted; font-size: 11px; font-family: Theme.mono;
+                    }
+                }
+            }
+        }
+        Rectangle {
+            width: 91px;
+            if root.header: Head { column-index: 1; }
+            if !root.header && root.item.status != "": Badge { x: 0; label: root.item.status; tone: root.item.tone; }
+            if !root.header && root.item.status == "": Label { x: 0; text: "—"; color: Theme.muted; }
+        }
+        Rectangle {
+            horizontal-stretch: root.containers ? 5 : 3;
+            preferred-width: 0px; min-width: 0;
+            if root.header: Head { column-index: 2; }
+            if !root.header: Label {
+                x: 0; width: 100%; text: root.item.info; font-size: 12px;
+                color: root.item.group ? Theme.muted : Theme.text;
+                font-family: root.item.group ? "Inter" : Theme.mono;
+                Tooltip { text: @markdown("\{root.item.info}"); }
+            }
+        }
+        if root.width >= 930px || !root.containers: Rectangle {
+            width: root.containers ? 115px : 97px;
+            if root.header: Head { column-index: 3; }
+            if !root.header: HorizontalLayout { cross-axis-alignment: center;
+                spacing: 4px;
+                Label {
+                    text: root.item.extra; font-family: Theme.mono; font-size: 12px;
+                    color: root.item.link ? Theme.accent : Theme.muted;
+                    horizontal-stretch: 0;
+                }
+                if root.item.link: Glyph { source: @image-url("icons/external-link.svg"); colorize: Theme.accent; size: 12px; }
+                Rectangle { horizontal-stretch: 1; }
+            }
+            if root.item.link: TouchArea {
+                mouse-cursor: pointer;
+                clicked => { View.action("port",root.item.key); }
+                Tooltip { text: @markdown("\{root.item.hint}"); }
+            }
+        }
+        if root.wide: Rectangle {
+            width: root.containers ? 67px : 94px;
+            if root.header: Head { column-index: 4; }
+            if !root.header: Label { width: 100%; text: root.item.value; font-size: 12px; font-family: Theme.mono; }
+        }
+        Rectangle {
+            width: root.containers ? 85px : 100px;
+            if root.header: Head { column-index: 5; }
+            if !root.header: Label { width: 100%; text: root.item.last; color: Theme.muted; font-size: 12px; font-family: root.containers ? Theme.mono : "Inter"; }
+        }
+        Rectangle {
+            width: root.containers ? 149px : View.page == 1 || View.page == 3 ? 119px : 74px;
+            if root.header: Label { width: 100%; text: "Actions"; horizontal-alignment: center; color: Theme.muted; font-size: 12px; font-weight: 600; }
+            if !root.header: Actions { entry: root.item; }
+        }
+    }
+    if !root.header && root.containers && !root.item.group: ContextMenuArea {
+        Menu {
+            MenuItem { title: root.item.running ? "Stop" : root.item.paused ? "Resume" : "Start"; enabled: !View.busy; activated => { View.action(root.item.running ? "stop" : root.item.paused ? "unpause" : "start",root.item.key); } }
+            MenuItem { title: "Restart"; enabled: !View.busy; activated => { View.action("restart",root.item.key); } }
+            MenuItem { title: "Pause"; enabled: !View.busy && root.item.running; activated => { View.action("pause",root.item.key); } }
+            MenuSeparator {}
+            MenuItem { title: "View logs"; activated => { View.action("Logs",root.item.key); } }
+            MenuItem { title: "Open shell…"; enabled: root.item.running; activated => { View.action("Exec",root.item.key); } }
+            MenuItem { title: "Inspect"; activated => { View.action("Inspect",root.item.key); } }
+            MenuItem { title: "Copy container ID"; activated => { View.action("copy",root.item.key); } }
+            MenuSeparator {}
+            MenuItem { title: "Delete…"; enabled: !root.item.running && !root.item.paused && !View.busy; activated => { View.action("delete",root.item.key); } }
+        }
+    }
+    if !root.header && (!root.containers || root.item.group): ContextMenuArea {
+        Menu {
+            MenuItem { title: root.item.group ? "Toggle group" : "Open details"; activated => { View.action(root.item.group ? "expand" : "open",root.item.key); } }
+            MenuItem { title: "Copy name"; activated => { View.action("copy",root.item.name); } }
+            MenuItem { title: "Copy identifier"; activated => { View.action("copy",root.item.key); } }
+            MenuSeparator {}
+            MenuItem { title: "Select"; activated => { View.action("select",root.item.key); } }
+        }
+    }
+    Rectangle { y: parent.height - 1px; height: 1px; background: root.header ? Theme.line : Theme.line.with-alpha(0.52); }
+}
+
+component Toolbar inherits HorizontalLayout { cross-axis-alignment: center;
+    spacing: 9px; height: 34px;
+    if View.selected == 0: Field {
+        private property <int> serial: View.focus-serial;
+        changed serial => { self.focus(); }
+        search: true; hint: "Search " + (View.page == 0 ? "containers" : View.page == 1 ? "images" : View.page == 3 ? "volumes" : "builds");
+        value <=> View.query; preferred-width: 310px; min-width: 210px; max-width: 310px; height: 30px;
+        edited => { View.update(); }
+    }
+    if View.selected > 0: Label { text: "\{View.selected} selected"; font-weight: 600; color: Theme.accent; }
+    Rectangle { horizontal-stretch: 1; }
+    if View.selected == 0: HorizontalLayout { cross-axis-alignment: center;
+        spacing: 2px;
+        for f[i] in View.filters: Button {
+            label: f; inset: 10px; active: View.filter == i; flat: true; height: 30px;
+            clicked => { View.filter = i; View.update(); }
+        }
+    }
+    if View.selected == 0 && View.page == 0: Rectangle { width: 1px; height: 18px; background: Theme.line; }
+    if View.selected == 0 && View.page == 0: Button {
+        icon: @image-url("icons/folder-tree.svg"); active: View.grouped; tip: "Group by Compose project";
+        height: 30px; flat: true;
+        clicked => { View.grouped = !View.grouped; View.update(); View.persist(); }
+    }
+    if View.selected > 0: HorizontalLayout { cross-axis-alignment: center;
+        spacing: 8px;
+        if View.page == 0: Button { label: "Start"; icon: @image-url("icons/play.svg"); height: 30px; clicked => { View.action("start",""); } }
+        if View.page == 0: Button { label: "Stop"; icon: @image-url("icons/square.svg"); height: 30px; clicked => { View.action("stop",""); } }
+        if View.page == 0: Button { label: "Restart"; icon: @image-url("icons/rotate-cw.svg"); height: 30px; clicked => { View.action("restart",""); } }
+        Button { label: "Delete"; danger: true; icon: @image-url("icons/trash-2.svg"); height: 30px; clicked => { View.action("delete",""); } }
+        Button { icon: @image-url("icons/x.svg"); tip: "Deselect"; flat: true; height: 30px; clicked => { View.action("clear",""); } }
+    }
+}
+
+export component Resources inherits Rectangle {
+    background: Theme.panel;
+    VerticalLayout {
+        HorizontalLayout { cross-axis-alignment: center;
+            height: 46px; padding-left: 16px; padding-right: 15px;
+            Toolbar { }
+        }
+        Rectangle { height: 1px; background: Theme.line; }
+        Row { header: true; }
+        list := ListView {
+            vertical-stretch: 1;
+            horizontal-scrollbar-policy: always-off;
+            for item[i] in View.rows: Row { item: item; alternate: mod(i, 2) == 1; }
+        }
+    }
+    if View.rows.length == 0: VerticalLayout {
+        x: 0px; y: 0px; width: 100%; height: 100%;
+        alignment: center; spacing: 14px; padding-top: 89px;
+        if View.loading: Spinner { cross-axis-self-alignment: center; }
+        if !View.loading: Glyph { cross-axis-self-alignment: center; source: @image-url("icons/search.svg"); size: 27px; }
+        Label {
+            text: View.loading ? "Loading…" : View.error != "" ? "Data unavailable" :
+                View.query != "" || View.filter > 0 ? "No matching results" : "No items to display";
+            color: Theme.muted; horizontal-alignment: center;
+        }
+    }
+}

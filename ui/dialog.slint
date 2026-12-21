@@ -1,0 +1,377 @@
+import { ListView, ScrollView, Spinner } from "std-widgets.slint";
+import { Theme } from "theme.slint";
+import { View } from "state.slint";
+import { Button, Label, Glyph, Check, Field } from "controls.slint";
+
+component Caption inherits HorizontalLayout {
+    in property <string> label;
+    in property <string> note;
+    spacing: 8px;
+    height: 18px;
+    Label { text: root.label; font-weight: 600; horizontal-stretch: 1; }
+    if root.note != "": Label { text: root.note; color: Theme.muted; font-size: 12px; horizontal-alignment: right; }
+}
+
+component InputRow inherits VerticalLayout {
+    in-out property <string> value;
+    in property <string> label;
+    in property <string> note;
+    in property <string> hint;
+    callback accepted;
+    forward-focus: editor;
+    spacing: 6px;
+    height: 60px;
+    Caption { label: root.label; note: root.note; }
+    editor := Field {
+        hint: root.hint;
+        value <=> root.value;
+        accepted => { root.accepted(); }
+    }
+}
+
+// Keep long Docker diagnostics and lists of deletion targets readable and selectable.
+component Message inherits ScrollView {
+    in property <string> message;
+    in property <color> ink: Theme.muted;
+    in property <length> limit: 115px;
+    height: min(self.limit, max(20px, body.preferred-height + 2px));
+    content-height: body.preferred-height;
+    content-width: self.visible-width;
+    body := TextInput {
+        x: 0; y: 0;
+        width: root.visible-width - 12px;
+        height: self.preferred-height;
+        text: root.message;
+        read-only: true;
+        single-line: false;
+        wrap: word-wrap;
+        font-size: 13px;
+        color: root.ink;
+    }
+}
+
+component ImageChoice inherits VerticalLayout {
+    height: 60px;
+    spacing: 6px;
+    init => { image-field.focus(); }
+    Caption { label: "Image"; }
+    HorizontalLayout {
+        spacing: 6px;
+        image-field := Field { value <=> View.input; hint: "nginx:alpine"; horizontal-stretch: 1; }
+        if View.choices.length > 0: Button {
+            width: 36px;
+            icon: @image-url("icons/chevron-down.svg");
+            tip: "Select a local image";
+            clicked => { options.show(); }
+        }
+    }
+    options := PopupWindow {
+        y: root.height + 4px;
+        width: max(root.width, 460px);
+        height: min(7, View.choices.length) * 36px + 10px;
+        close-policy: close-on-click-outside;
+        Rectangle {
+            background: Theme.panel;
+            border-width: 1px; border-color: Theme.line;
+            border-radius: 7px;
+            ListView {
+                x: 5px; y: 5px;
+                width: parent.width - 10px;
+                height: parent.height - 10px;
+                for image-ref in View.choices: Rectangle {
+                    width: parent.width;
+                    height: 36px;
+                    border-radius: 4px;
+                    background: image-ref == View.input ? Theme.tint : hit.has-hover ? Theme.soft : transparent;
+                    accessible-role: button;
+                    accessible-label: image-ref;
+                    accessible-action-default => { hit.clicked(); }
+                    Label {
+                        x: 10px;
+                        width: parent.width - 26px;
+                        text: image-ref;
+                        color: image-ref == View.input ? Theme.accent : Theme.text;
+                        Tooltip { text: @markdown("\{image-ref}"); }
+                    }
+                    hit := TouchArea {
+                        mouse-cursor: pointer;
+                        clicked => { View.input = image-ref; options.close(); }
+                    }
+                }
+            }
+        }
+    }
+}
+
+component EnvironmentField inherits Rectangle {
+    height: 72px;
+    border-radius: 5px;
+    border-width: 1px;
+    border-color: env-text.has-focus ? Theme.accent : Theme.line;
+    background: Theme.panel;
+    forward-focus: env-text;
+    if View.env == "": Text {
+        x: 12px; y: 9px;
+        text: "APP_ENV=production\nLOG_LEVEL=info";
+        color: Theme.muted;
+        font-family: Theme.mono;
+        font-size: 12px;
+    }
+    scroll := ScrollView {
+        x: 12px; y: 9px;
+        width: root.width - 20px;
+        height: root.height - 18px;
+        content-height: max(self.visible-height, env-text.preferred-height);
+        content-width: self.visible-width;
+        env-text := TextInput {
+            x: 0; y: 0;
+            width: scroll.visible-width - 8px;
+            height: scroll.content-height;
+            page-height: scroll.visible-height;
+            text <=> View.env;
+            accessible-label: "Environment variables";
+            color: Theme.text;
+            font-size: 12px;
+            font-family: Theme.mono;
+            vertical-alignment: top;
+            wrap: word-wrap;
+            single-line: false;
+            cursor-position-changed(p) => {
+                if p.y + scroll.content-y < 0px {
+                    scroll.content-y = -p.y;
+                } else if p.y + scroll.content-y > scroll.visible-height - 18px {
+                    scroll.content-y = max(scroll.visible-height - scroll.content-height, scroll.visible-height - 18px - p.y);
+                }
+            }
+        }
+    }
+}
+
+component RunForm inherits VerticalLayout {
+    spacing: 13px;
+    HorizontalLayout {
+        spacing: 16px;
+        ImageChoice { horizontal-stretch: 3; min-width: 0; preferred-width: 0px; }
+        InputRow {
+            horizontal-stretch: 2; min-width: 0; preferred-width: 0px;
+            label: "Container name"; hint: "Generated by Docker";
+            value <=> View.name;
+        }
+    }
+    HorizontalLayout {
+        spacing: 16px;
+        InputRow {
+            horizontal-stretch: 1; min-width: 0; preferred-width: 0px;
+            label: "Ports"; note: "Host → container";
+            hint: "8080:80, 3000:3000/udp";
+            value <=> View.ports;
+        }
+        InputRow {
+            horizontal-stretch: 1; min-width: 0; preferred-width: 0px;
+            label: "Volumes"; note: "Name → mount path";
+            hint: "volume:/data:ro, docs:/docs";
+            value <=> View.mounts;
+        }
+    }
+    VerticalLayout {
+        spacing: 6px;
+        Caption { label: "Environment variables"; note: "One KEY=value per line"; }
+        EnvironmentField {}
+    }
+    InputRow {
+        label: "Command"; note: "Optional override";
+        hint: "Use the image default";
+        value <=> View.command;
+    }
+}
+
+component SettingsForm inherits VerticalLayout {
+    in-out property <bool> dark;
+    in-out property <bool> grouped;
+    in-out property <int> interval;
+    spacing: 18px;
+    HorizontalLayout {
+        spacing: 8px;
+        Label { text: "Appearance"; font-weight: 600; horizontal-stretch: 1; }
+        Button {
+            width: 88px; label: "Light"; icon: @image-url("icons/sun.svg");
+            active: !root.dark; clicked => { root.dark = false; }
+        }
+        Button {
+            width: 88px; label: "Dark"; icon: @image-url("icons/moon.svg");
+            active: root.dark; clicked => { root.dark = true; }
+        }
+    }
+    HorizontalLayout {
+        spacing: 9px;
+        Check { checked: root.grouped; clicked => { root.grouped = !root.grouped; } }
+        Label {
+            text: "Group containers by Compose project";
+            TouchArea { mouse-cursor: pointer; clicked => { root.grouped = !root.grouped; } }
+        }
+    }
+    VerticalLayout {
+        spacing: 8px;
+        Caption { label: "Automatic refresh"; }
+        HorizontalLayout {
+            spacing: 6px;
+            alignment: start;
+            for seconds in [0, 2, 5, 10, 30]: Button {
+                label: seconds == 0 ? "Manual" : seconds + " s";
+                active: root.interval == seconds;
+                clicked => { root.interval = seconds; }
+            }
+        }
+    }
+    if View.prompt != "": VerticalLayout {
+        spacing: 7px;
+        Caption { label: "Docker Engine"; }
+        Message { message: View.prompt; limit: 125px; }
+    }
+}
+
+export component Modal inherits Rectangle {
+    private property <bool> deleting: View.dialog == "delete";
+    private property <bool> run: View.dialog == "run";
+    private property <bool> settings: View.dialog == "settings";
+    private property <bool> building: View.dialog == "build";
+    private property <bool> exporting: View.dialog == "export";
+    private property <bool> cloning: View.dialog == "clone";
+    private property <bool> ready: !View.busy
+        && (!(root.building || root.exporting) || View.target != "")
+        && (root.deleting || root.settings || root.building || View.input != "");
+    // Don't commit changed preferences if the user cancels.
+    private property <bool> dark: Theme.dark;
+    private property <bool> grouped: View.grouped;
+    private property <int> interval: View.interval;
+    private property <string> title: root.deleting ? "Confirm deletion" : root.settings ? "Settings"
+        : root.run ? "Run container" : View.dialog == "pull" ? "Pull image"
+        : root.exporting ? (View.page == 3 ? "Export volume" : View.page == 1 ? "Export image" : "Export")
+        : root.building ? "Build image" : root.cloning ? "Clone volume"
+        : View.dialog == "tag" ? "Tag image" : "Create volume";
+
+    function close() {
+        if !View.busy { View.env = ""; View.dialog = ""; }
+    }
+    function submit() {
+        if !root.ready { return; }
+        if root.settings {
+            Theme.dark = root.dark;
+            View.grouped = root.grouped;
+            View.interval = root.interval;
+        }
+        View.submit();
+    }
+
+    background: #07132a66;
+    accessible-role: form;
+    accessible-label: root.title;
+    TouchArea { scroll-event(_) => { accept } }
+    FocusScope {
+        init => { if root.deleting || root.settings || root.exporting { self.focus(); } }
+        capture-key-pressed(e) => {
+            if e.text == Key.Escape { root.close(); return accept; }
+            if View.busy { return accept; }
+            if e.modifiers.control && e.text == Key.Return && !root.deleting { root.submit(); return accept; }
+            reject
+        }
+        Rectangle {
+            width: min(root.width - 44px, root.run ? 704px : root.settings ? 516px : 500px);
+            height: min(root.height - 20px, 615px, sheet.preferred-height + 2px);
+            border-radius: 12px;
+            border-color: Theme.line;
+            border-width: 1px;
+            background: Theme.panel;
+            drop-shadow-blur: 28px;
+            drop-shadow-offset-y: 10px;
+            drop-shadow-color: #04112435;
+            sheet := VerticalLayout {
+                padding: 1px;
+                HorizontalLayout {
+                    height: 60px;
+                    padding-left: 21px; padding-right: 14px;
+                    cross-axis-alignment: center;
+                    spacing: 11px;
+                    Glyph {
+                        size: 20px;
+                        colorize: root.deleting ? Theme.red : Theme.accent;
+                        source: root.deleting ? @image-url("icons/trash-2.svg")
+                            : root.run ? @image-url("icons/play.svg")
+                            : root.settings ? @image-url("icons/settings.svg")
+                            : root.building ? @image-url("icons/hammer.svg")
+                            : root.cloning ? @image-url("icons/copy.svg")
+                            : root.exporting ? @image-url("icons/save.svg")
+                            : View.dialog == "create" ? @image-url("icons/database.svg")
+                            : View.dialog == "tag" ? @image-url("icons/tag.svg")
+                            : @image-url("icons/download.svg");
+                    }
+                    Label { text: root.title; font-size: 18px; font-weight: 680; horizontal-stretch: 1; }
+                    Button {
+                        flat: true; icon: @image-url("icons/x.svg"); tip: "Close";
+                        enabled: !View.busy; clicked => { root.close(); }
+                    }
+                }
+                Rectangle { height: 1px; background: Theme.line; }
+                VerticalLayout {
+                    padding: 21px; padding-top: 17px; padding-bottom: 19px; spacing: 13px;
+                    if !root.settings && View.prompt != "": Message {
+                        message: View.prompt;
+                        limit: root.run ? 38px : root.deleting ? 210px : 100px;
+                        ink: root.deleting ? Theme.text : Theme.muted;
+                    }
+                    if root.settings: SettingsForm {
+                        dark <=> root.dark;
+                        grouped <=> root.grouped;
+                        interval <=> root.interval;
+                    }
+                    if root.run: RunForm {}
+                    if root.building || root.exporting: VerticalLayout {
+                        spacing: 6px;
+                        Caption { label: root.building ? "Build context" : "Destination file"; }
+                        Message {
+                            message: root.building ? View.target : View.input;
+                            ink: Theme.text;
+                            limit: 90px;
+                        }
+                    }
+                    if !root.run && !root.deleting && !root.settings && !root.exporting: InputRow {
+                        init => { self.focus(); }
+                        label: root.cloning ? "New volume name" : root.building ? "Image tag"
+                            : View.dialog == "create" ? "Volume name" : View.dialog == "tag" ? "New image tag" : "Image reference";
+                        note: root.building ? "Optional" : "";
+                        hint: root.cloning ? "app-data-copy" : View.dialog == "create" ? "app-data"
+                            : View.dialog == "tag" || root.building ? "my-app:latest" : "nginx:alpine";
+                        value <=> View.input;
+                        accepted => { root.submit(); }
+                    }
+                    if View.reason != "": Message {
+                        message: View.reason;
+                        ink: Theme.red;
+                        limit: root.run ? 48px : 92px;
+                        accessible-role: text; accessible-label: View.reason;
+                        accessible-live-region: assertive;
+                    }
+                }
+                Rectangle { height: 1px; background: Theme.line; }
+                HorizontalLayout {
+                    height: 68px;
+                    padding-left: 21px; padding-right: 21px;
+                    spacing: 9px;
+                    cross-axis-alignment: center;
+                    if View.busy: Spinner { width: 18px; height: 18px; }
+                    if View.busy: Label { text: "Working…"; color: Theme.muted; }
+                    Rectangle { horizontal-stretch: 1; }
+                    Button { label: "Cancel"; enabled: !View.busy; clicked => { root.close(); } }
+                    Button {
+                        label: View.confirm;
+                        primary: true;
+                        danger: root.deleting;
+                        enabled: root.ready;
+                        clicked => { root.submit(); }
+                    }
+                }
+            }
+            if View.busy: TouchArea { mouse-cursor: wait; }
+        }
+    }
+}
