@@ -76,6 +76,21 @@ if [ "$CONTAINER_VIEWER_CLI_TEST" = "image_usage_reuses_reported_counts_across_t
         '{"ID":"sha256:def","Containers":0}'
     exit 0
 fi
+if [ "$CONTAINER_VIEWER_CLI_TEST" = "volume_usage_checks_unknown_links_against_stopped_containers" ]; then
+    case "$1 $2" in
+        'volume ls') printf 'db\ndb_backup\n' ;;
+        'system df')
+            IFS= read -r fields < fields
+            printf '{"Volumes":[{"Name":"db"%s},{"Name":"db_backup","Size":"2MB"%s}]}\n' "$fields" "$fields" ;;
+        'volume inspect') printf '%s\n' '[{"Name":"db"},{"Name":"db_backup"}]' ;;
+        'container ls') printf 'abc Exited (0)\n' ;;
+        'container inspect')
+            if [ -f denied ]; then printf 'Inspection denied\n' >&2; exit 1; fi
+            printf '%s\n' '[{"Id":"abc","Name":"/old","State":{"Status":"exited"},"Mounts":[{"Type":"volume","Name":"db_backup"}]}]' ;;
+        *) exit 9 ;;
+    esac
+    exit 0
+fi
 case "$1 $2" in
     'volume ls') printf 'external\n' ;;
     'system df') exit 1 ;;
@@ -256,12 +271,36 @@ fn switch_is_local_transactional_and_preserves_old_jobs() {
 }
 
 #[test]
+fn checked_volume_removal_reinspects_before_deleting_by_name() {
+    isolated(
+        "checked_volume_removal_reinspects_before_deleting_by_name",
+        || {
+            let mut expected = docker::Volume {
+                name: "external".into(),
+                driver: "local".into(),
+                links: Some(0),
+                ..Default::default()
+            };
+            assert!(docker::remove_checked_volume(&expected).is_err());
+            invocation(&["volume", "inspect", "--", "external"]);
+            expected.driver = "plugin".into();
+            changed(
+                docker::remove_checked_volume(&expected),
+                &[
+                    "volume", "inspect", "--", "external", "volume", "rm", "--", "external",
+                ],
+            );
+        },
+    );
+}
+
+#[test]
 fn volume_inventory_survives_unavailable_disk_usage() {
     isolated("volume_inventory_survives_unavailable_disk_usage", || {
         let volumes = docker::volumes().unwrap();
         assert_eq!(volumes.len(), 1);
         assert_eq!(volumes[0].name, "external");
-        assert_eq!(volumes[0].links, 1);
+        assert_eq!(volumes[0].links, Some(1));
         assert_eq!(volumes[0].size, None);
         invocation(&[
             "volume",
@@ -288,6 +327,64 @@ fn volume_inventory_survives_unavailable_disk_usage() {
             "abc",
         ]);
     });
+}
+
+#[test]
+fn volume_usage_checks_unknown_links_against_stopped_containers() {
+    isolated(
+        "volume_usage_checks_unknown_links_against_stopped_containers",
+        || {
+            let args = [
+                "volume",
+                "ls",
+                "--quiet",
+                "system",
+                "df",
+                "--verbose",
+                "--format",
+                "{{json .}}",
+                "volume",
+                "inspect",
+                "--",
+                "db",
+                "db_backup",
+                "container",
+                "ls",
+                "--all",
+                "--no-trunc",
+                "--format",
+                "{{.ID}} {{.Status}}",
+                "container",
+                "inspect",
+                "--",
+                "abc",
+            ];
+            for fields in [
+                "",
+                r#","Links":"N/A""#,
+                r#","Links":null"#,
+                r#","Links":-1"#,
+                r#","Links":"-1""#,
+            ] {
+                fs::write("fields", format!("{fields}\n")).unwrap();
+                let volumes = docker::volumes().unwrap();
+                assert_eq!(volumes[0].links, Some(0));
+                assert_eq!(volumes[1].links, Some(1));
+                assert_eq!(volumes[1].mounted_by, "old");
+                assert_eq!(volumes[1].size, Some(2_000_000));
+                invocation(&args);
+            }
+
+            fs::write("denied", "").unwrap();
+            let volumes = docker::volumes().unwrap();
+            assert!(
+                volumes
+                    .iter()
+                    .all(|v| v.links.is_none() && !v.batch_removable())
+            );
+            invocation(&args);
+        },
+    );
 }
 
 #[test]
