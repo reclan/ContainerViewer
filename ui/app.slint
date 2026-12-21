@@ -8,21 +8,24 @@ import { Button, Label, Glyph } from "controls.slint";
 import { Resources } from "table.slint";
 import { Inspector } from "inspector.slint";
 import { Modal } from "dialog.slint";
+import { ContextPicker } from "contexts.slint";
 import { Logs } from "logs.slint";
 import { DiskUsage, DiskState } from "disk.slint";
 export { Theme }
-export { View, Item, Metric } from "state.slint";
+export { View, Item, Metric, ContextItem } from "state.slint";
 export { LogState, LogEntry, LogSource } from "logs.slint";
 export { DiskState, DiskBucket, DiskEntry } from "disk.slint";
 
 export component AppWindow inherits Window {
     title: "ContainerViewer"; icon: @image-url("icon.svg");
+    no-frame: true;
+    resize-border-width: root.maximized || root.full-screen ? 0px : 5px;
     preferred-width: 1400px; preferred-height: 875px; min-width: 850px; min-height: 620px;
     default-font-family: "Inter"; default-font-size: 13px;
     background: Theme.bg;
     private property <bool> narrow: root.width < 940px || View.compact;
-    private property <length> side: root.narrow ? 58px : root.width < 1050px ? 177px : 196px;
-    private property <length> requested: 316px;
+    private property <length> side: root.narrow ? 58px : root.width < 980px ? 172px : 196px;
+    private property <length> requested: 230px;
     private property <length> inspector-height: View.detail == "" ? 0px : View.maximized ? workspace.height : min(requested, workspace.height - 146px);
     changed background => { Palette.color-scheme = Theme.dark ? ColorScheme.dark : ColorScheme.light; }
     callback copy(string);
@@ -35,8 +38,17 @@ export component AppWindow inherits Window {
     }
     forward-focus: shortcuts;
     shortcuts := FocusScope {
+        key-pressed(e) => {
+            if e.text == "/" && View.dialog == "" && View.page != 5 && DiskState.stage == 0 {
+                View.maximized = false;
+                View.focus-search();
+                return accept;
+            }
+            reject
+        }
         capture-key-pressed(e) => {
             if View.dialog != "" || DiskState.stage != 0 { return reject; }
+            if e.modifiers.control && e.text == "k" { View.list-contexts(); return accept; }
             if e.text == Key.F5 || (e.modifiers.control && e.text == "r") { View.refresh(); return accept; }
             if e.modifiers.control && e.text == "t" { Theme.dark = !Theme.dark; View.persist(); return accept; }
             if e.text == Key.Escape && View.detail != "" { View.action("back",""); return accept; }
@@ -46,7 +58,12 @@ export component AppWindow inherits Window {
         }
         VerticalLayout {
             x: 0; y: 0; width: 100%; height: 100%;
-            TopBar { sidebar-size: root.side; }
+            TopBar {
+                expanded: root.maximized;
+                minimize-window => { root.minimized = true; }
+                toggle-window => { root.maximized = !root.maximized; }
+                close-window => { root.close(); }
+            }
             HorizontalLayout {
                 Sidebar { small: root.narrow; width: root.side; }
                 VerticalLayout {
@@ -65,24 +82,25 @@ export component AppWindow inherits Window {
                         if View.page != 5 && View.page != 2 && !View.maximized: Resources {
                             y: 0; height: parent.height - root.inspector-height;
                         }
-                        if View.page == 5: DiskUsage { x: 16px; y: 16px; width: parent.width - 32px; height: parent.height - 32px; }
-                        if View.page == 2: Logs { x: 14px; y: 14px; width: parent.width - 28px; height: parent.height - 28px; }
+                        if View.page == 5: DiskUsage { compact: root.width < 980px; width: 100%; height: 100%; }
+                        if View.page == 2: Logs { width: 100%; height: 100%; }
                         if View.detail != "": Inspector { y: workspace.height - self.height; height: root.inspector-height; }
                         if View.detail != "" && !View.maximized: Rectangle {
-                            height: 6px; y: workspace.height - root.inspector-height - 5px;
-                            background: drag.has-hover || drag.pressed ? Theme.accent.with-alpha(0.35) : Theme.soft;
+                            height: 5px; y: workspace.height - root.inspector-height - 5px;
+                            background: drag.has-hover || drag.pressed ? Theme.accent.with-alpha(0.35) : Theme.bg;
                             Rectangle { height: 1px; y: 0px; background: Theme.line; }
-                            Rectangle { width: 42px; height: 2px; background: Theme.muted.with-alpha(0.5); border-radius: 1px; }
+                            Rectangle { height: 1px; y: 4px; background: Theme.line; }
+                            Rectangle { width: 32px; height: 1px; background: Theme.strong; }
                             drag := TouchArea {
                                 mouse-cursor: ns-resize;
-                                moved => { if self.pressed { root.requested = clamp(root.inspector-height + self.pressed-y - self.mouse-y, 235px, workspace.height - 146px); } }
+                                moved => { if self.pressed { root.requested = clamp(root.inspector-height + self.pressed-y - self.mouse-y, 120px, min(460px, workspace.height - 146px)); } }
                                 double-clicked => { View.maximized = true; }
                             }
                         }
                     }
                 }
             }
-            StatusBar { }
+            status := StatusBar { }
         }
         if View.notice != "": Rectangle {
             y: root.height - self.height - 35px; width: min(root.width - 64px, note.preferred-width + 90px);
@@ -94,6 +112,7 @@ export component AppWindow inherits Window {
                 Button { flat: true; ink: #91a3bf; icon: @image-url("icons/x.svg"); tip: "Dismiss"; clicked => { View.notice = ""; } }
             }
         }
-        if View.dialog != "": Modal { }
+        if View.dialog == "contexts": ContextPicker { anchor: status.context-x; }
+        if View.dialog != "" && View.dialog != "contexts": Modal { }
     }
 }

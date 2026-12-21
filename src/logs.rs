@@ -1,13 +1,14 @@
 //! Aggregated Docker logs. All CLI and file operations run off the window thread.
 use crate::{AppWindow, LogEntry, LogSource, LogState, docker};
 use chrono::{DateTime, Local};
+use regex::Regex;
 use slint::{Color, ComponentHandle, Model, VecModel};
 use std::fmt::Write as _;
 use std::io::{self, Write as _};
 use std::path::Path;
 use std::rc::Rc;
 use std::sync::{
-    Arc,
+    Arc, LazyLock,
     atomic::{AtomicUsize, Ordering},
 };
 use std::thread;
@@ -15,6 +16,37 @@ use std::thread;
 const COLORS: [u32; 7] = [
     0x66d6ff, 0xbdabff, 0x64e1b4, 0xffa689, 0xf3c679, 0xf4a9e5, 0x8faeff,
 ];
+
+// Use only an explicit level, never the stream as a severity guess. Split off
+// standalone prefixes for display and keep the exact bytes for search/export.
+fn log_level(message: &str) -> (&'static str, usize) {
+    static LEVEL: LazyLock<Regex> = LazyLock::new(|| {
+        Regex::new(
+            r#"(?ix)^(?:\[\s*|\s*)?(info|warn(?:ing)?|error|fatal|debug|trace|panic)(?:\]|:)?(?:\s+|$)
+            |(?:^|[\s,{])"?(?:level|severity)"?\s*[:=]\s*"?(info|warn(?:ing)?|error|fatal|debug|trace|panic)(?:["\s,}]|$)"#,
+        )
+        .unwrap()
+    });
+    let header = &message[..message.floor_char_boundary(256)];
+    let Some(captures) = LEVEL.captures(header) else {
+        return ("", 0);
+    };
+    let (name, end) = match captures.get(1) {
+        Some(prefix) => (prefix.as_str(), captures[0].len()),
+        None => (&captures[2], 0),
+    };
+    let level = match name.to_ascii_uppercase().as_str() {
+        "INFO" => "INFO",
+        "WARN" | "WARNING" => "WARN",
+        "ERROR" => "ERROR",
+        "FATAL" => "FATAL",
+        "PANIC" => "PANIC",
+        "DEBUG" => "DEBUG",
+        "TRACE" => "TRACE",
+        _ => return ("", 0),
+    };
+    (level, end)
+}
 
 fn save_log(path: &Path, text: &str) -> io::Result<()> {
     // Logs may contain credentials. Create a private file atomically and refuse
@@ -82,28 +114,35 @@ pub fn init(ui: &AppWindow) {
     logs.on_save(move || {
         let Some(ui) = weak.upgrade() else { return };
         let text = export_text(&ui.global::<LogState>());
-        let weak = ui.as_weak();
-        thread::spawn(move || {
-            let name = format!("docker-logs-{}.log", Local::now().format("%Y%m%d-%H%M%S"));
-            let Some(path) = rfd::FileDialog::new()
-                .set_title("Save logs to a new file")
-                .set_file_name(name)
-                .save_file()
-            else {
-                return;
-            };
-            let result = save_log(&path, &text);
-            let _ = weak.upgrade_in_event_loop(move |ui| {
-                let logs = ui.global::<LogState>();
-                match result {
-                    Ok(()) => logs.set_notice("Logs saved".into()),
-                    Err(e) if e.kind() == io::ErrorKind::AlreadyExists => {
-                        logs.set_notice("File exists. Choose a new name.".into())
-                    }
-                    Err(e) => logs.set_notice(format!("Save failed: {e}").into()),
-                }
-            });
-        });
+        crate::work(
+            &ui,
+            || {
+                let name = format!("docker-logs-{}.log", Local::now().format("%Y%m%d-%H%M%S"));
+                rfd::FileDialog::new()
+                    .set_title("Save logs to a new file")
+                    .set_file_name(name)
+                    .save_file()
+            },
+            move |ui, path| {
+                let Some(path) = path else { return };
+                // A picker can outlive the selected engine. Both worker callbacks
+                // run only if the original session is still active.
+                crate::work(
+                    ui,
+                    move || save_log(&path, &text),
+                    |ui, result| {
+                        let logs = ui.global::<LogState>();
+                        match result {
+                            Ok(()) => logs.set_notice("Logs saved".into()),
+                            Err(e) if e.kind() == io::ErrorKind::AlreadyExists => {
+                                logs.set_notice("File exists. Choose a new name.".into())
+                            }
+                            Err(e) => logs.set_notice(format!("Save failed: {e}").into()),
+                        }
+                    },
+                );
+            },
+        );
     });
 }
 
@@ -206,6 +245,7 @@ fn fetch(ui: &AppWindow, reset: bool, requests: Arc<AtomicUsize>) {
     let since = ["", "10m", "1h", "6h", "24h"][logs.get_time_index() as usize];
     logs.set_loading(true);
     let weak = ui.as_weak();
+    let session = docker::snapshot();
     thread::spawn(move || {
         let mut rows = Vec::new();
         let mut errors = Vec::new();
@@ -217,7 +257,7 @@ fn fetch(ui: &AppWindow, reset: bool, requests: Arc<AtomicUsize>) {
             thread::scope(|scope| {
                 let workers: Vec<_> = batch
                     .iter()
-                    .map(|(id, _, _)| scope.spawn(move || docker::logs(id, tail, since)))
+                    .map(|(id, _, _)| scope.spawn(|| session.run(|| docker::logs(id, tail, since))))
                     .collect();
                 for ((_, name, color), worker) in batch.iter().zip(workers) {
                     match worker.join() {
@@ -225,12 +265,11 @@ fn fetch(ui: &AppWindow, reset: bool, requests: Arc<AtomicUsize>) {
                             for line in lines {
                                 let stamp = DateTime::parse_from_rfc3339(&line.timestamp)
                                     .map(|dt| {
-                                        dt.with_timezone(&Local)
-                                            .format("%m-%d %H:%M:%S%.3f")
-                                            .to_string()
+                                        dt.with_timezone(&Local).format("%H:%M:%S%.3f").to_string()
                                     })
                                     .unwrap_or_default();
-                                rows.push((name.clone(), *color, line, stamp));
+                                let severity = log_level(&line.message);
+                                rows.push((name.clone(), *color, line, stamp, severity));
                             }
                         }
                         Ok(Err(e)) => errors.push(format!("{name}: {e}")),
@@ -253,13 +292,15 @@ fn fetch(ui: &AppWindow, reset: bool, requests: Arc<AtomicUsize>) {
             logs.set_error(errors.join("  ·  ").into());
             let records: Vec<_> = rows
                 .into_iter()
-                .map(|(name, tint, line, stamp)| LogEntry {
+                .map(|(name, tint, line, stamp, (level, end))| LogEntry {
                     source: name.into(),
                     tint,
                     stamp: stamp.into(),
                     timestamp: line.timestamp.into(),
                     stream: line.stream.into(),
-                    message: line.message.into(),
+                    level: level.into(),
+                    prefix: line.message[..end].into(),
+                    message: line.message[end..].into(),
                 })
                 .collect();
             if logs.get_records().iter().ne(records.iter().cloned()) {
@@ -281,7 +322,14 @@ fn filter(logs: &LogState<'_>) {
             .iter()
             .filter(|row| {
                 (stream.is_empty() || row.stream == stream)
-                    && (query.is_empty() || row.message.to_lowercase().contains(&query))
+                    && (query.is_empty()
+                        || if row.prefix.is_empty() {
+                            row.message.to_lowercase().contains(&query)
+                        } else {
+                            format!("{}{}", row.prefix, row.message)
+                                .to_lowercase()
+                                .contains(&query)
+                        })
             })
             .collect();
         logs.set_rows(Rc::new(VecModel::from(matches)).into());
@@ -306,7 +354,7 @@ fn export_text(logs: &LogState<'_>) -> String {
         if names {
             let _ = write!(text, "{} ", row.source);
         }
-        let _ = writeln!(text, "{} {}", row.stream, row.message);
+        let _ = writeln!(text, "{} {}{}", row.stream, row.prefix, row.message);
     }
     text
 }
@@ -316,6 +364,16 @@ mod tests {
     use super::*;
     use std::fs;
     use std::os::unix::fs::{PermissionsExt, symlink};
+
+    #[test]
+    fn levels_keep_structured_messages_and_ignore_incidental_words() {
+        assert_eq!(log_level("[INFO]  Listening"), ("INFO", 8));
+        assert_eq!(log_level("warning: reconnecting"), ("WARN", 9));
+        assert_eq!(log_level("level=debug component=api"), ("DEBUG", 0));
+        assert_eq!(log_level(r#"{"level":"error","msg":"oops"}"#), ("ERROR", 0));
+        assert_eq!(log_level("GET /error 200 OK"), ("", 0));
+        assert_eq!(log_level("information"), ("", 0));
+    }
 
     #[test]
     fn export_is_private_and_never_replaces_a_file_or_symlink() -> io::Result<()> {

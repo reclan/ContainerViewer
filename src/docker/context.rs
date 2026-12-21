@@ -1,7 +1,18 @@
 //! Pin the CLI target selected when the session first connects. Another terminal
 //! may change the user's default context at any time, even during confirmation.
+use super::cli::{self, Fields};
 use anyhow::{Context, Result, ensure};
-use std::{env, ffi::OsString, process::Command, sync::Mutex};
+use regex::Regex;
+use std::{
+    cell::RefCell,
+    env,
+    ffi::OsString,
+    process::Command,
+    sync::{Arc, LazyLock, Mutex, OnceLock},
+};
+
+// Distinguish a direct host from a named context literally called DOCKER_HOST.
+pub const DIRECT_HOST_LABEL: &str = "DOCKER_HOST (env)";
 
 #[derive(Clone)]
 struct Target {
@@ -9,7 +20,135 @@ struct Target {
     host: Option<OsString>,
 }
 
-static SESSION: Mutex<Option<Target>> = Mutex::new(None);
+#[derive(Default)]
+struct Session {
+    target: Mutex<Option<Target>>,
+    endpoint: OnceLock<String>,
+    volume_count: super::disk::VolumeCount,
+}
+
+/// Capture before spawning a worker so all its commands stay on the same engine.
+#[derive(Clone)]
+pub struct Snapshot(Arc<Session>);
+
+static CURRENT: LazyLock<Mutex<Snapshot>> = LazyLock::new(|| Mutex::new(Snapshot(Arc::default())));
+static INITIAL_HOST: LazyLock<Option<OsString>> =
+    LazyLock::new(|| env::var_os("DOCKER_HOST").filter(|s| !s.is_empty()));
+thread_local! {
+    static ACTIVE: RefCell<Option<Snapshot>> = const { RefCell::new(None) };
+}
+
+pub fn snapshot() -> Snapshot {
+    ACTIVE
+        .with_borrow(Clone::clone)
+        .unwrap_or_else(|| CURRENT.lock().unwrap_or_else(|e| e.into_inner()).clone())
+}
+
+impl Snapshot {
+    fn new(target: Target) -> Self {
+        Self(Arc::new(Session {
+            target: Mutex::new(Some(target)),
+            ..Default::default()
+        }))
+    }
+
+    pub(super) fn volume_count(&self) -> &super::disk::VolumeCount {
+        &self.0.volume_count
+    }
+
+    /// Nested calls restore the enclosing job, even on a worker-pool unwind.
+    pub fn run<R>(&self, task: impl FnOnce() -> R) -> R {
+        struct Restore(Option<Snapshot>);
+        impl Drop for Restore {
+            fn drop(&mut self) {
+                ACTIVE.set(self.0.take());
+            }
+        }
+        let _restore = Restore(ACTIVE.replace(Some(self.clone())));
+        task()
+    }
+}
+
+fn socket_uri(uri: &str) -> Option<&str> {
+    let path = uri.split(['?', '#']).next()?;
+    (path.starts_with("unix:///") && !path.chars().any(char::is_control)).then_some(path)
+}
+
+fn endpoint_label(uri: &str) -> String {
+    if let Some(socket) = socket_uri(uri) {
+        return socket.to_owned();
+    }
+    // Extract only a recognizable hostname. Never display user info, paths,
+    // query strings, or arbitrary text from an unfamiliar transport.
+    static REMOTE: LazyLock<Regex> = LazyLock::new(|| {
+        Regex::new(r"^(ssh|tcp)://(?:[^@/?#\s]+@)?([a-zA-Z0-9._-]+|\[[a-fA-F0-9:.]+\])(?::[0-9]+)?(?:[/?#][^@\r\n]*)?$").unwrap()
+    });
+    if let Some(parts) = REMOTE.captures(uri) {
+        return format!("{}://{}", &parts[1], &parts[2]);
+    }
+    match uri.split_once("://").map(|(scheme, _)| scheme) {
+        Some("ssh") => "SSH endpoint",
+        Some("tcp") => "TCP endpoint",
+        Some("unix") => "Unix socket",
+        _ => "Endpoint unavailable",
+    }
+    .to_owned()
+}
+
+/// List local CLI contexts independently of the current daemon's availability.
+/// The empty key represents the original DOCKER_HOST when explicitly configured.
+pub fn contexts() -> Result<Vec<(String, String)>> {
+    let lookup = Snapshot::new(Target {
+        context: Some("default".into()),
+        host: None,
+    });
+    let list = lookup.run(|| cli::rows(&["context", "ls", "--format", cli::JSON], 10))?;
+    let mut names: Vec<_> = list
+        .iter()
+        .filter(|row| cli::identifier(row.s("Name"), "context").is_ok())
+        .map(|row| (row.text("Name"), endpoint_label(row.s("DockerEndpoint"))))
+        .collect();
+    names.sort_by(|a, b| a.0.cmp(&b.0));
+    names.dedup_by(|a, b| a.0 == b.0);
+    if let Some(host) = INITIAL_HOST.as_ref() {
+        names.insert(
+            0,
+            (
+                String::new(),
+                endpoint_label(host.to_str().unwrap_or_default()),
+            ),
+        );
+    }
+    Ok(names)
+}
+
+/// Probe privately, publishing the new session only after a successful connection.
+/// Existing workers keep the old session, including its own metadata caches.
+pub fn switch_context(name: &str) -> Result<super::Info> {
+    let target = if name.is_empty() {
+        Target {
+            context: None,
+            host: Some(
+                INITIAL_HOST
+                    .clone()
+                    .context("No initial DOCKER_HOST was configured.")?,
+            ),
+        }
+    } else {
+        Target {
+            context: Some(super::cli::identifier(name, "context")?.into()),
+            host: None,
+        }
+    };
+    let candidate = Snapshot::new(target);
+    let info = candidate.run(super::info)?;
+    ensure!(
+        !info.version.trim().is_empty(),
+        "The selected Docker Engine did not report a version."
+    );
+    *CURRENT.lock().unwrap_or_else(|e| e.into_inner()) = candidate;
+    Ok(info)
+}
 
 impl Target {
     fn resolve(
@@ -43,25 +182,72 @@ impl Target {
                 command.env_remove(key);
             }
         }
+        // Use the selected engine's built-in builder even if Buildx has a global override.
+        command.env(
+            "BUILDX_BUILDER",
+            self.context.as_deref().unwrap_or("default".as_ref()),
+        );
         command
     }
 
-    fn terminal(&self, terminal: &str, separator: &str) -> Command {
+    fn direct_host(&self) -> Option<&std::ffi::OsStr> {
+        self.host
+            .as_deref()
+            .filter(|_| self.context.as_deref().is_none_or(|name| name == "default"))
+    }
+
+    fn name<'a>(&'a self, reported: &'a str) -> &'a str {
+        if self.direct_host().is_some() {
+            return DIRECT_HOST_LABEL;
+        }
+        self.context
+            .as_deref()
+            .and_then(|name| name.to_str())
+            .unwrap_or(reported)
+    }
+
+    fn terminal(&self, terminal: &str, separator: &str) -> Result<Command> {
         // Some emulators delegate to an existing desktop process. Pass the target
         // directly to its Docker invocation as well as to the emulator's environment.
         let mut command = self.apply(Command::new(terminal));
         command.args([separator, "docker"]);
-        if let Some(name) = &self.context {
-            command.arg("--context").arg(name);
-        } else if let Some(host) = &self.host {
+        if let Some(host) = self.direct_host() {
+            // Terminal and docker argv are visible to other processes. Falling
+            // back to an emulator's inherited environment could target a different host.
+            ensure!(
+                host.to_str().is_some_and(|uri| !cli::sensitive_uri(uri)),
+                "Cannot safely pass this DOCKER_HOST to a terminal. Select a named Docker context to open a shell."
+            );
             command.arg("--host").arg(host);
+        } else if let Some(name) = &self.context {
+            command.arg("--context").arg(name);
         }
-        command
+        Ok(command)
+    }
+
+    fn display_endpoint(&self, context: &str, inspect: impl FnOnce() -> Option<String>) -> String {
+        // Named contexts take precedence over DOCKER_HOST, except for Docker's
+        // special default context, which is itself configured by DOCKER_HOST.
+        let host = if let Some(host) = self.direct_host() {
+            host.to_str().map(str::to_owned)
+        } else {
+            inspect()
+        };
+        // Remote URIs can include usernames, credentials or query parameters.
+        host.as_deref()
+            .and_then(socket_uri)
+            .map(str::to_owned)
+            .unwrap_or_else(|| format!("Context {context}"))
     }
 }
 
 fn session() -> Result<Target> {
-    let mut target = SESSION.lock().unwrap_or_else(|e| e.into_inner());
+    let selected_session = snapshot();
+    let mut target = selected_session
+        .0
+        .target
+        .lock()
+        .unwrap_or_else(|e| e.into_inner());
     if let Some(target) = &*target {
         return Ok(target.clone());
     }
@@ -69,7 +255,7 @@ fn session() -> Result<Target> {
     // default, and a subsequent refresh can retry if the CLI becomes available.
     let selected = Target::resolve(
         env::var_os("DOCKER_CONTEXT"),
-        env::var_os("DOCKER_HOST"),
+        INITIAL_HOST.clone(),
         super::cli::active_context,
     )?;
     *target = Some(selected.clone());
@@ -81,13 +267,56 @@ pub fn command() -> Result<Command> {
 }
 
 pub fn terminal_command(terminal: &str, separator: &str) -> Result<Command> {
-    Ok(session()?.terminal(terminal, separator))
+    session()?.terminal(terminal, separator)
+}
+
+/// Resolve the selected CLI context without contacting the Docker Engine.
+pub fn context_name() -> Result<String> {
+    Ok(session()?.name("default").to_owned())
+}
+
+pub(super) fn description(reported: &str) -> Result<(String, String)> {
+    let target = session()?;
+    let name = target.name(reported);
+    // Resolve the bound context only once, when the info panel first needs it.
+    let session = snapshot();
+    let endpoint = session.0.endpoint.get_or_init(|| {
+        target.display_endpoint(name, || {
+            super::cli::json(
+                &[
+                    "context",
+                    "inspect",
+                    "--format",
+                    "{{json .Endpoints.docker.Host}}",
+                    "--",
+                    name,
+                ],
+                5,
+            )
+            .ok()?
+            .as_str()
+            .map(str::to_owned)
+        })
+    });
+    Ok((name.to_owned(), endpoint.clone()))
 }
 
 #[cfg(test)]
 mod tests {
     use super::*;
     use std::ffi::OsStr;
+
+    #[test]
+    fn endpoint_labels_never_echo_unrecognized_urls_or_credentials() {
+        assert_eq!(
+            endpoint_label("unix:///run/docker.sock?token=secret"),
+            "unix:///run/docker.sock"
+        );
+        assert_eq!(endpoint_label("ssh://user:secret@[::1]:22"), "ssh://[::1]");
+        assert_eq!(endpoint_label("ssh://user@bad@host"), "SSH endpoint");
+        assert_eq!(endpoint_label("tcp://user:secret@"), "TCP endpoint");
+        assert_eq!(endpoint_label("other://secret"), "Endpoint unavailable");
+    }
 
     fn env_of<'a>(cmd: &'a Command, key: &str) -> Option<&'a OsStr> {
         cmd.get_envs().find(|(k, _)| *k == key).unwrap().1
@@ -104,7 +333,7 @@ mod tests {
             Some(OsStr::new("session-a"))
         );
         assert_eq!(env_of(&docker, "DOCKER_HOST"), None);
-        let terminal = target.terminal("terminal", "--");
+        let terminal = target.terminal("terminal", "--").unwrap();
         assert!(
             terminal
                 .get_args()
@@ -116,7 +345,7 @@ mod tests {
     fn explicit_overrides_skip_discovery() {
         let host = OsString::from("unix:///tmp/engine.sock");
         let direct = Target::resolve(None, Some(host.clone()), || panic!()).unwrap();
-        let terminal = direct.terminal("terminal", "-e");
+        let terminal = direct.terminal("terminal", "-e").unwrap();
         assert!(
             terminal
                 .get_args()
@@ -138,5 +367,60 @@ mod tests {
         for bad in ["", "   ", "a\nb"] {
             assert!(Target::resolve(None, None, || Ok(bad.into())).is_err());
         }
+    }
+
+    #[test]
+    fn terminal_rejects_sensitive_hosts_without_exposing_them() {
+        for host in [
+            "ssh://alice:secret@example",
+            "ssh://alice@example",
+            "tcp://example:2376?token=secret",
+            "tcp://example:2376#secret",
+        ] {
+            for context in [None, Some("default".into())] {
+                let direct = Target::resolve(context, Some(host.into()), || panic!()).unwrap();
+                let error = direct.terminal("terminal", "--").unwrap_err().to_string();
+                assert!(!error.contains("secret") && !error.contains("alice"));
+                assert_eq!(
+                    Snapshot::new(direct).run(context_name).unwrap(),
+                    DIRECT_HOST_LABEL
+                );
+            }
+        }
+        let named = Target::resolve(
+            Some("work".into()),
+            Some("ssh://alice@example".into()),
+            || panic!(),
+        )
+        .unwrap();
+        let terminal = named.terminal("terminal", "--").unwrap();
+        assert!(
+            terminal
+                .get_args()
+                .eq(["--", "docker", "--context", "work"])
+        );
+        assert_eq!(Snapshot::new(named).run(context_name).unwrap(), "work");
+    }
+
+    #[test]
+    fn endpoints_follow_context_precedence_and_omit_remote_credentials() {
+        let local = "unix:///run/user/1000/docker.sock";
+        let remote = "ssh://someone:secret@example.com";
+        let direct = Target::resolve(None, Some(local.into()), || panic!()).unwrap();
+        assert_eq!(direct.display_endpoint("default", || panic!()), local);
+        let named =
+            Target::resolve(Some("remote".into()), Some(local.into()), || panic!()).unwrap();
+        assert_eq!(
+            named.display_endpoint("remote", || Some(remote.to_owned())),
+            "Context remote"
+        );
+        let default =
+            Target::resolve(Some("default".into()), Some(remote.into()), || panic!()).unwrap();
+        assert_eq!(
+            default.display_endpoint("default", || panic!()),
+            "Context default"
+        );
+        let missing = Target::resolve(Some("work".into()), None, || panic!()).unwrap();
+        assert_eq!(missing.display_endpoint("work", || None), "Context work");
     }
 }

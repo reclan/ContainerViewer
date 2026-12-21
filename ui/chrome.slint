@@ -1,126 +1,323 @@
 import { Theme } from "theme.slint";
 import { View } from "state.slint";
 import { Button, Label, Glyph } from "controls.slint";
+import { DiskState } from "disk.slint";
 
 component Nav inherits Rectangle {
     in property <image> icon;
     in property <string> label;
+    in property <string> count;
     in property <bool> selected;
+    in property <bool> online;
     in property <bool> small;
     callback clicked;
-    height: 35px; border-radius: 5px;
-    background: selected ? Theme.tint : area.has-hover ? Theme.line.with-alpha(0.46) : transparent;
-    animate background { duration: 100ms; }
+    height: 28px; border-radius: 4px;
+    background: selected ? Theme.wash : area.has-hover ? Theme.hover : transparent;
     accessible-role: button; accessible-label: label;
     accessible-action-default => { root.clicked(); }
     HorizontalLayout {
-        cross-axis-alignment: center; padding-left: 11px; spacing: 10px;
-        Glyph { size: 17px; source: root.icon; colorize: root.selected ? Theme.accent : Theme.muted; }
+        cross-axis-alignment: center; padding-left: root.small ? 15px : 9px; padding-right: 9px; spacing: 8px;
+        Glyph { size: 14px; source: root.icon; colorize: root.selected ? Theme.accent : Theme.muted; }
         if !root.small: Label {
-            text: root.label; font-weight: root.selected ? 650 : 500;
-            color: root.selected ? Theme.accent : Theme.text;
+            text: root.label; font-size: 12px; font-weight: root.selected ? 600 : 500;
+            color: root.selected ? Theme.accent : area.has-hover ? Theme.text : Theme.muted;
         }
+        if !root.small && root.count != "": Label {
+            text: root.count; horizontal-alignment: right; font-size: 11px; color: root.selected ? Theme.accent : Theme.dim;
+            horizontal-stretch: 0;
+        }
+        if !root.small && root.online: Rectangle { width: 7px; height: 7px; border-radius: 4px; background: #10b981; }
     }
     area := TouchArea { mouse-cursor: pointer; clicked => { root.clicked(); } }
     Tooltip { text: @markdown("\{root.label}"); }
 }
 
+component Section inherits Label {
+    height: 24px; font-size: 10px; font-weight: 600;
+    letter-spacing: 0.6px; color: Theme.dim;
+    vertical-alignment: bottom;
+}
+
+component Meter inherits VerticalLayout {
+    in property <string> label;
+    in property <string> value;
+    in property <float> load;
+    in property <color> ink;
+    spacing: 3px;
+    HorizontalLayout {
+        height: 15px;
+        Label { text: root.label; font-size: 11px; color: Theme.muted; }
+        Label {
+            font-family: Theme.mono; color: Theme.muted; horizontal-alignment: right; font-size: 11px; horizontal-stretch: 0;
+            text: root.value == "" ? "—" : root.value;
+        }
+    }
+    Rectangle {
+        height: 4px; border-radius: 2px; background: Theme.line;
+        Rectangle { x: 0; width: clamp(root.load, 0, 1) * parent.width; border-radius: 2px; background: root.ink; }
+    }
+}
+
 export component Sidebar inherits Rectangle {
     in property <bool> small;
-    in property <[image]> icons: [@image-url("icons/boxes.svg"),@image-url("icons/layers.svg"),
+    private property <[image]> icons: [@image-url("icons/box.svg"),@image-url("icons/layers.svg"),
         @image-url("icons/scroll-text.svg"),@image-url("icons/database.svg"),@image-url("icons/hammer.svg"),@image-url("icons/hard-drive.svg")];
-    background: Theme.dark ? #14181f : #eff2f6;
+    private property <[string]> counts: [View.container-count, View.image-count, "", View.volume-count, View.build-count,
+        DiskState.loaded ? DiskState.total : View.disk-total];
+    background: Theme.sidebar;
     VerticalLayout {
-        padding-left: 9px; padding-right: 9px; padding-top: 10px; padding-bottom: 9px; spacing: 2px;
-        for item[i] in View.pages: Nav {
-            icon: root.icons[i]; label: item; selected: View.page == i; small: root.small;
-            clicked => { View.navigate(i); }
+        padding-top: 6px; padding-bottom: 6px;
+        VerticalLayout {
+            padding-left: 6px; padding-right: 7px; spacing: 2px;
+            if !root.small: HorizontalLayout { padding-left: 6px; Section { text: "ENGINE"; } }
+            for item[i] in View.pages: VerticalLayout {
+                if i == 5 && !root.small: HorizontalLayout {
+                    padding-left: 6px; padding-top: 8px; padding-bottom: 4px;
+                    Section { text: "MAINTENANCE"; }
+                }
+                Nav {
+                    icon: root.icons[i]; label: item; selected: View.page == i; small: root.small;
+                    count: View.online == 1 ? root.counts[i] : ""; online: i == 2 && View.online == 1;
+                    clicked => { View.navigate(i); }
+                }
+            }
         }
         Rectangle { vertical-stretch: 1; }
-        if !root.small: VerticalLayout {
-            vertical-stretch: 0;
-            padding-left: 9px; padding-right: 8px;
-            spacing: 6px;
-            Label { height: 20px; text: "CONTAINER USAGE"; font-size: 10px; letter-spacing: 0.8px; font-weight: 650; color: Theme.muted; }
-            for metric[i] in View.metrics: Rectangle {
-                height: 48px;
-                VerticalLayout {
-                    alignment: center; spacing: 4px;
-                    Label { text: metric.title; font-size: 12px; color: Theme.muted; }
-                    Label { text: metric.value; font-family: Theme.mono; font-weight: 600; font-size: 13px; }
-                }
-                Image {
-                    x: parent.width - self.width; width: 66px; height: 24px;
-                    source: metric.graph; image-fit: fill;
-                }
-                Tooltip { text: @markdown("\{metric.title}   \{metric.detail}"); }
+        HorizontalLayout {
+            height: root.small ? 60px : 34px; padding-left: 6px; padding-right: 6px; cross-axis-alignment: center;
+            if !root.small: Nav { icon: @image-url("icons/settings.svg"); label: "Settings"; clicked => { View.action("settings",""); } }
+            if root.small: VerticalLayout {
+                Button { flat: true; icon: @image-url("icons/settings.svg"); tip: "Settings"; height: 28px; size: 15px; clicked => { View.action("settings",""); } }
+                Button { flat: true; icon: @image-url("icons/panel-left.svg"); tip: "Expand sidebar"; height: 28px; size: 15px;
+                    clicked => { View.compact = false; View.persist(); } }
             }
-            if View.metrics.length == 0: Label { text: View.online == 0 ? "Offline" : "No statistics yet"; color: Theme.muted; }
-            Rectangle { height: 7px; }
-            Rectangle { height: 1px; background: Theme.line; }
-            HorizontalLayout {
-                height: 36px; cross-axis-alignment: center; spacing: 7px;
-                Glyph { source: @image-url("icons/server.svg"); size: 15px; }
-                Label { text: View.engine; font-size: 12px; color: Theme.muted; }
+            if !root.small: Button {
+                flat: true; icon: @image-url("icons/panel-left.svg"); tip: "Collapse sidebar"; height: 26px; size: 14px;
+                clicked => { View.compact = true; View.persist(); }
             }
         }
-        Nav { small: root.small; label: "Settings"; icon: @image-url("icons/settings.svg"); clicked => { View.action("settings",""); } }
+        if !root.small: VerticalLayout {
+            Rectangle { height: 1px; background: Theme.line; }
+            VerticalLayout {
+                padding-left: 12px; padding-right: 12px; padding-top: 10px; padding-bottom: 6px; spacing: 7px;
+                Meter { label: "Host CPU"; value: View.host-cpu; load: View.cpu-load; ink: Theme.accent; }
+                Meter { label: "Memory"; value: View.host-mem; load: View.mem-load; ink: #10b981; }
+                HorizontalLayout {
+                    height: 16px; spacing: 4px;
+                    Label { text: View.runtime; font-family: Theme.mono; font-size: 10.5px; color: Theme.dim; }
+                    Label { text: View.version; font-size: 10.5px; color: Theme.dim; horizontal-stretch: 0; }
+                }
+            }
+        }
     }
     Rectangle { x: parent.width - 1px; width: 1px; background: Theme.line; }
 }
 
+component Command inherits Rectangle {
+    in property <image> icon;
+    in property <string> label;
+    in property <string> tip: label;
+    in property <bool> compact;
+    in property <bool> active;
+    in property <bool> enabled: true;
+    callback clicked;
+    width: compact ? 26px : content.preferred-width; height: 26px;
+    accessible-role: button; accessible-label: tip;
+    accessible-action-default => { if root.enabled { root.clicked(); } }
+    background: hit.pressed ? Theme.tint : active ? Theme.wash : hit.has-hover && enabled ? Theme.hover : transparent;
+    border-width: 1px; border-radius: 4px; opacity: enabled ? 1 : 0.4;
+    border-color: active ? Theme.accent.with-alpha(0.52) : hit.has-hover && enabled ? Theme.line : transparent;
+    content := HorizontalLayout {
+        cross-axis-alignment: center; spacing: 5px; padding-left: root.compact ? 6px : 9px; padding-right: root.compact ? 6px : 9px;
+        Glyph { source: root.icon; size: 14px; colorize: root.active ? Theme.accent : Theme.text; }
+        if !root.compact: Text {
+            text: root.label; color: root.active ? Theme.accent : Theme.text;
+            font-size: 11.5px; font-weight: 500; vertical-alignment: center;
+        }
+    }
+    hit := TouchArea { enabled: root.enabled; clicked => { root.clicked(); } }
+    Tooltip { text: @markdown("\{root.tip}"); }
+}
+
+component Separator inherits Rectangle {
+    width: 9px; height: 18px;
+    Rectangle { width: 1px; background: Theme.line; }
+}
+
+component WindowButton inherits Rectangle {
+    in property <string> caption;
+    in property <bool> close-button;
+    in property <bool> minimize-button;
+    in property <bool> restore-button;
+    callback clicked;
+    width: 42px; height: 37px;
+    private property <color> ink: hit.has-hover ? (root.close-button ? white : Theme.text) : Theme.muted;
+    background: hit.pressed ? (close-button ? #be123c : Theme.line) : hit.has-hover ? (close-button ? #e11d48 : Theme.hover) : transparent;
+    animate background { duration: 100ms; }
+    accessible-role: button; accessible-label: caption;
+    accessible-action-default => { root.clicked(); }
+    if root.close-button: Glyph { source: @image-url("icons/x.svg"); size: 15px; colorize: root.ink; }
+    if root.minimize-button: Rectangle { width: 9px; height: 1.2px; background: root.ink; }
+    if !root.close-button && !root.minimize-button: Rectangle {
+        width: 10px; height: 10px;
+        if root.restore-button: Rectangle {
+            x: 2px; y: 0; width: 8px; height: 8px;
+            border-width: 1px; border-color: root.ink;
+        }
+        Rectangle {
+            x: root.restore-button ? 0px : 0.5px; y: root.restore-button ? 2px : 0.5px;
+            width: root.restore-button ? 8px : 9px; height: self.width;
+            border-width: 1px; border-color: root.ink;
+            background: root.restore-button ? (hit.has-hover ? Theme.hover : Theme.toolbar) : transparent;
+        }
+    }
+    hit := TouchArea { clicked => { root.clicked(); } }
+    Tooltip { text: @markdown("\{root.caption}"); }
+}
+
+component ResourceFilter inherits Rectangle {
+    forward-focus: field;
+    private property <int> serial: View.focus-serial;
+    changed serial => { field.focus(); }
+    height: 26px; border-radius: 4px;
+    background: Theme.input; border-width: 1px; border-color: field.has-focus ? Theme.accent : Theme.line;
+    Glyph { size: 13px; x: 7px; source: @image-url("icons/search.svg"); colorize: Theme.dim; }
+    if View.query == "": Label { x: 25px; width: parent.width - 48px; text: "Filter resources…"; color: Theme.dim; font-size: 11.5px; }
+    field := TextInput {
+        x: 25px; width: parent.width - 50px; height: 100%; single-line: true;
+        font-size: 11.5px; vertical-alignment: center; text <=> View.query; color: Theme.text;
+        selection-background-color: Theme.accent; accessible-label: "Filter resources";
+        edited => { View.update(); }
+    }
+    if !field.has-focus && View.query == "": Rectangle {
+        x: parent.width - 20px; width: 15px; height: 17px; border-radius: 3px;
+        background: Theme.header; border-width: 1px; border-color: Theme.line;
+        Text { text: "/"; color: Theme.dim; font-size: 9.5px; font-family: Theme.mono; }
+    }
+    if View.query != "": Button {
+        x: parent.width - 23px; width: 20px; height: 20px; inset: 3px;
+        size: 13px; icon: @image-url("icons/x.svg"); tip: "Clear filter"; flat: true;
+        clicked => { View.query = ""; View.update(); field.focus(); }
+    }
+}
+
 export component TopBar inherits Rectangle {
-    in property <length> sidebar-size;
-    height: 48px;
-    background: Theme.dark ? #181c23 : #f6f7f9;
+    in property <bool> expanded;
+    callback minimize-window();
+    callback toggle-window();
+    callback close-window();
+    private property <bool> tight: root.width < 1100px;
+    private property <bool> can-edit: !View.busy && View.online == 1;
+    private property <string> target: View.selected > 0 ? "" : View.detail-key;
+    height: 38px;
+    background: Theme.toolbar;
     HorizontalLayout {
-        cross-axis-alignment: center;
-        padding-right: 13px; spacing: 9px;
-        HorizontalLayout {
-            width: root.sidebar-size; cross-axis-alignment: center; padding-left: 15px; spacing: 8px;
-            Image { width: 27px; height: 27px; source: @image-url("icon.svg"); }
-            if root.sidebar-size > 140px: Label { text: "ContainerViewer"; font-weight: 720; font-size: 15px; letter-spacing: -0.4px; }
+        cross-axis-alignment: center; padding-left: 12px; padding-bottom: 1px; spacing: 4px;
+        WindowMoveArea {
+            width: 131px; height: 37px;
+            HorizontalLayout {
+                cross-axis-alignment: center; spacing: 7px;
+                Image { width: 16px; height: 16px; source: @image-url("icon.svg"); }
+                Label { text: "ContainerViewer"; font-weight: 600; font-size: 12.5px; letter-spacing: -0.12px; }
+            }
+            TouchArea { double-clicked => { root.toggle-window(); } }
         }
-        Button {
-            flat: true; icon: @image-url("icons/panel-left.svg"); tip: "Toggle sidebar";
-            size: 17px; height: 30px; clicked => { View.compact = !View.compact; View.persist(); }
+        Separator {}
+        if View.page == 0: Command {
+            label: "Start"; icon: @image-url("icons/play.svg"); compact: root.tight;
+            enabled: root.can-edit && View.can-start;
+            clicked => { View.action("start", root.target); }
         }
-        Label { font-weight: 650; font-size: 15px; text: View.pages[View.page]; horizontal-stretch: 0; }
-        if View.page != 5: Label { font-family: Theme.mono; color: Theme.muted; font-size: 12px; text: View.count; horizontal-stretch: 0; }
-        Rectangle { horizontal-stretch: 1; }
-        if View.busy: Label { text: "Working…"; color: Theme.accent; horizontal-stretch: 0; }
-        if View.page == 0 || View.page == 1 || View.page == 3 || View.page == 4: Button {
+        if View.page == 0: Command {
+            label: "Stop"; icon: @image-url("icons/square.svg"); compact: root.tight;
+            enabled: root.can-edit && View.can-stop;
+            clicked => { View.action("stop", root.target); }
+        }
+        if View.page == 0: Command {
+            label: "Restart"; icon: @image-url("icons/rotate-cw.svg"); compact: root.tight;
+            enabled: root.can-edit && View.can-restart;
+            clicked => { View.action("restart", root.target); }
+        }
+        if View.page == 0: Separator {}
+        if View.page == 0: Command {
+            label: "Group"; icon: @image-url("icons/layers.svg"); compact: root.tight;
+            tip: "Group by Compose project"; active: View.grouped;
+            clicked => { View.grouped = !View.grouped; View.update(); View.persist(); }
+        }
+        Command { label: "Refresh"; icon: @image-url("icons/refresh-cw.svg"); compact: root.tight; tip: "Refresh  ·  F5"; clicked => { View.refresh(); } }
+        if View.page != 2 && View.page != 5: Command {
             label: View.page == 0 ? "Run container" : View.page == 1 ? "Pull image" : View.page == 3 ? "Create volume" : "Build image";
-            primary: true; enabled: !View.busy; height: 30px; inset: 11px;
+            enabled: root.can-edit; compact: View.page == 0 || root.tight;
             icon: View.page == 1 ? @image-url("icons/download.svg") : View.page == 4 ? @image-url("icons/hammer.svg") : @image-url("icons/plus.svg");
             clicked => { View.action(View.page == 0 ? "run" : View.page == 1 ? "pull" : View.page == 3 ? "create" : "build", ""); }
         }
-        Rectangle { width: 1px; height: 20px; background: Theme.line; }
-        Button { flat: true; icon: @image-url("icons/refresh-cw.svg"); tip: "Refresh  ·  F5"; height: 30px; clicked => { View.refresh(); } }
-        Button {
-            flat: true; icon: Theme.dark ? @image-url("icons/sun.svg") : @image-url("icons/moon.svg"); height: 30px;
-            tip: "Switch theme  ·  Ctrl+T"; clicked => { Theme.dark = !Theme.dark; View.persist(); }
+        WindowMoveArea {
+            horizontal-stretch: 1; min-width: 24px; height: 37px;
+            if View.busy: Label { text: "Working…"; font-size: 11px; color: Theme.muted; horizontal-alignment: center; width: 100%; }
+            TouchArea { double-clicked => { root.toggle-window(); } }
+        }
+        if View.page != 2 && View.page != 5: ResourceFilter { width: root.width < 960px ? 166px : 210px; }
+        Separator {}
+        Command {
+            icon: Theme.dark ? @image-url("icons/sun.svg") : @image-url("icons/moon.svg");
+            label: Theme.dark ? "Light" : "Dark"; tip: "Switch theme  ·  Ctrl+T"; compact: root.width < 960px;
+            clicked => { Theme.dark = !Theme.dark; View.persist(); }
+        }
+        HorizontalLayout {
+            horizontal-stretch: 0;
+            Rectangle { width: 1px; background: Theme.line; }
+            WindowButton { caption: "Minimize"; minimize-button: true; clicked => { root.minimize-window(); } }
+            WindowButton { caption: root.expanded ? "Restore" : "Maximize"; restore-button: root.expanded; clicked => { root.toggle-window(); } }
+            WindowButton { caption: "Close"; close-button: true; clicked => { root.close-window(); } }
         }
     }
     Rectangle { y: parent.height - 1px; height: 1px; background: Theme.line; }
 }
 
+component StatusLabel inherits Label { color: Theme.muted; font-size: 11px; horizontal-stretch: 0; }
+
 export component StatusBar inherits Rectangle {
-    height: 26px;
-    background: Theme.dark ? #101318 : #e9edf3;
-    Rectangle { height: 1px; y: 0; background: Theme.line; }
+    out property <length> context-x: trigger.absolute-position.x;
+    height: 24px; background: Theme.statusbar;
+    Rectangle { height: 1px; y: 0; background: Theme.strong; }
     HorizontalLayout {
-        padding-left: 14px; padding-right: 14px; spacing: 9px; cross-axis-alignment: center;
-        Rectangle {
-            width: 8px; height: 8px; border-radius: 4px;
-            background: View.online == 1 ? #10b981 : View.online == -1 ? #f59e0b : #ef4444;
+        padding-left: 10px; padding-right: 10px; spacing: 12px; cross-axis-alignment: center;
+        HorizontalLayout {
+            horizontal-stretch: 0; cross-axis-alignment: center; spacing: 6px;
+            Rectangle {
+                width: 7px; height: 7px; border-radius: 4px;
+                background: View.online == 1 ? #10b981 : View.online == -1 ? #f59e0b : #ef4444;
+            }
+            StatusLabel { text: View.online == 1 ? "Connected" : View.online == -1 ? "Connecting…" : "Disconnected"; }
         }
-        Label { font-size: 11.5px; font-weight: 550; text: View.online == 1 ? "Engine running" : View.online == -1 ? "Connecting…" : "Engine offline"; horizontal-stretch: 0; }
-        Label { font-size: 11.5px; color: Theme.muted; text: "Context  " + View.context; horizontal-stretch: 0; }
-        Rectangle { width: 1px; height: 12px; background: Theme.line; }
-        Label { font-size: 11.5px; color: Theme.muted; text: View.summary; horizontal-stretch: 1; }
-        Label { color: Theme.muted; font-size: 11px; text: View.detail != "" ? "Ctrl+Enter   Toggle height     Esc   Close" : "Ctrl+T   Theme      F5   Refresh"; horizontal-stretch: 0; }
-        Rectangle { width: 1px; height: 12px; background: Theme.line; }
-        Label { color: Theme.muted; font-size: 11.5px; text: View.loading ? "Syncing…" : "Updated  " + View.last-sync; width: 107px; horizontal-alignment: right; }
+        trigger := Rectangle {
+            height: 18px; width: min(196px, context-label.preferred-width + 24px);
+            border-radius: 3px;
+            background: View.dialog == "contexts" ? Theme.tint : context-hit.has-hover ? Theme.hover : transparent;
+            opacity: View.busy && View.connecting == "" ? 0.5 : 1;
+            accessible-role: button; accessible-label: "Docker context · \{View.context}";
+            accessible-action-default => { View.list-contexts(); }
+            Tooltip { text: @markdown("Switch Docker context · Ctrl+K\n\n\{View.context} · \{View.engine}"); }
+            HorizontalLayout {
+                padding-left: 5px; padding-right: 5px; spacing: 4px; cross-axis-alignment: center;
+                context-label := StatusLabel { text: View.context; font-weight: 600; color: Theme.text; }
+                Glyph { source: @image-url("icons/chevron-down.svg"); transform-rotation: 180deg; size: 10px; }
+            }
+            context-hit := TouchArea {
+                mouse-cursor: pointer; enabled: !View.busy;
+                clicked => { View.list-contexts(); }
+            }
+        }
+        if View.endpoint != "" && View.endpoint != "Context \{View.context}": StatusLabel {
+            font-family: Theme.mono; text: View.endpoint;
+            max-width: root.width > 1050px ? 295px : 195px;
+            Tooltip { text: @markdown("Context \{View.context} · \{View.engine}\n\nUpdated \{View.last-sync}"); }
+        }
+        StatusLabel { text: View.online == 1 ? View.summary : ""; horizontal-stretch: 1; }
+        if root.width >= 1080px && View.page != 5 && View.page != 2: StatusLabel { text: "Right-click row for actions"; }
+        StatusLabel {
+            font-family: Theme.mono;
+            text: View.maximized ? "Ctrl+Enter restore  ·  Esc close" : View.page == 5 ? "Ctrl+T theme  ·  F5 refresh" : "Ctrl+T theme  ·  / filter";
+        }
     }
 }
