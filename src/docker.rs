@@ -13,7 +13,7 @@ pub use context::{
     DIRECT_HOST_LABEL, Snapshot, command, context_name, contexts, snapshot, switch_context,
     terminal_command,
 };
-pub use disk::{disk, disk_size, volumes};
+pub use disk::{disk, disk_reclaimable, volumes};
 pub use files::{files, read_file};
 pub use model::*;
 
@@ -87,21 +87,42 @@ pub fn inspect(kind: &str, id: &str) -> Result<Value> {
     Ok(result[0].take())
 }
 
-fn published_ports(container: &Value) -> Vec<Port> {
+fn container_ports(container: &Value) -> Vec<Port> {
     let current = container["NetworkSettings"]["Ports"].as_object();
-    // Stopped containers may have configured bindings but no active endpoints.
-    let bindings = current
-        .filter(|ports| !ports.is_empty())
-        .or_else(|| container["HostConfig"]["PortBindings"].as_object());
+    let exposed = container["Config"]["ExposedPorts"].as_object();
+    // Only use configured host ports for stopped containers. A running
+    // container's requested binding might not be published by the engine.
+    let configured = container["HostConfig"]["PortBindings"]
+        .as_object()
+        .filter(|_| {
+            !matches!(
+                container["State"].s("Status"),
+                "running" | "paused" | "restarting"
+            )
+        });
+    let keys: std::collections::BTreeSet<_> = [current, configured, exposed]
+        .into_iter()
+        .flatten()
+        .flat_map(|map| map.keys())
+        .collect();
     let mut ports = Vec::new();
-    for (key, values) in bindings.into_iter().flatten() {
+    for key in keys {
         let Some((target, protocol)) = key.split_once('/') else {
             continue;
         };
-        let Ok(private) = target.parse() else {
+        let Ok(private) = target.parse::<u16>() else {
             continue;
         };
-        for port in values.as_array().into_iter().flatten() {
+        if private == 0 || !matches!(protocol, "tcp" | "udp" | "sctp") {
+            continue;
+        }
+        let bindings = [current, configured]
+            .into_iter()
+            .flatten()
+            .filter_map(|map| map.get(key)?.as_array())
+            .find(|values| !values.is_empty());
+        let start = ports.len();
+        for port in bindings.into_iter().flatten() {
             let Ok(public) = port.s("HostPort").parse() else {
                 continue;
             };
@@ -109,14 +130,28 @@ fn published_ports(container: &Value) -> Vec<Port> {
                 continue;
             }
             let host = port.s("HostIp");
+            let Ok(ip) =
+                (if host.is_empty() { "0.0.0.0" } else { host }).parse::<std::net::IpAddr>()
+            else {
+                continue;
+            };
             ports.push(Port {
-                host: if host.is_empty() { "0.0.0.0" } else { host }.to_owned(),
+                host: ip.to_string(),
                 private,
                 public,
                 protocol: protocol.to_owned(),
             });
         }
+        if ports.len() == start {
+            ports.push(Port {
+                private,
+                protocol: protocol.to_owned(),
+                ..Default::default()
+            });
+        }
     }
+    // Put the click target first, before UDP or exposed-only ports.
+    ports.sort_by_key(|p| (p.public == 0, p.protocol != "tcp", p.private));
     ports
 }
 
@@ -128,13 +163,14 @@ fn container(c: &Value, status: &str) -> Container {
         image: config.text("Image"),
         image_id: c.text("Image"),
         state: c["State"].text("Status"),
+        exit_code: c["State"]["ExitCode"].as_i64(),
         status: status.to_owned(),
         health: c["State"]["Health"].text("Status"),
         created: iso(c.s("Created")),
         started: iso(c["State"].s("StartedAt")),
         project: config["Labels"].text("com.docker.compose.project"),
         service: config["Labels"].text("com.docker.compose.service"),
-        ports: published_ports(c),
+        ports: container_ports(c),
         mounts: c
             .list("Mounts")
             .iter()

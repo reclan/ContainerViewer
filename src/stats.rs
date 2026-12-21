@@ -1,12 +1,13 @@
 //! Rolling resource graphs. Samples are recorded once per Docker update on the UI thread.
 use crate::{
     AppWindow, Metric, View,
-    docker::Stats,
-    resources::{bytes, model},
+    docker::{Container, Stats},
+    resources::{bytes, model, sparkline},
 };
+use chrono::{DateTime, Utc};
 use slint::{ComponentHandle, Image, Model};
 use std::{
-    cell::RefCell,
+    cell::{Cell, RefCell},
     collections::{HashMap, VecDeque},
     fmt::Write,
     time::{Duration, Instant},
@@ -27,10 +28,59 @@ struct Sample {
 type History = VecDeque<Sample>;
 thread_local! {
     static HISTORIES: RefCell<HashMap<String, History>> = RefCell::default();
+    static STARTED: RefCell<HashMap<String, DateTime<Utc>>> = RefCell::default();
+    static REVISION: Cell<u64> = const { Cell::new(0) };
+}
+
+pub fn revision() -> u64 {
+    REVISION.get()
 }
 
 pub fn reset() {
     HISTORIES.with_borrow_mut(HashMap::clear);
+    STARTED.with_borrow_mut(HashMap::clear);
+    REVISION.set(revision().wrapping_add(1));
+}
+
+pub fn started(containers: &[Container], stats: &mut HashMap<String, Stats>) {
+    let current = containers
+        .iter()
+        .filter(|c| c.state == "running")
+        .filter_map(|c| {
+            Some((
+                c.id.clone(),
+                DateTime::parse_from_rfc3339(&c.started).ok()?.to_utc(),
+            ))
+        })
+        .collect::<HashMap<_, _>>();
+    STARTED.with_borrow_mut(|previous| {
+        if *previous == current {
+            return;
+        }
+        // Docker can reuse the same ID after a restart. Avoid calculating
+        // throughput across two different lifetimes of the same container.
+        let unchanged = |id: &String| {
+            previous
+                .get(id)
+                .is_some_and(|old| current.get(id) == Some(old))
+        };
+        stats.retain(|id, _| unchanged(id));
+        HISTORIES.with_borrow_mut(|histories| {
+            histories.retain(|id, _| unchanged(id));
+        });
+        *previous = current;
+        REVISION.set(revision().wrapping_add(1));
+    });
+}
+
+fn uptime(seconds: Option<i64>) -> String {
+    match seconds {
+        Some(s @ 0..60) => format!("{s}s"),
+        Some(s @ 60..3600) => format!("{}m {:02}s", s / 60, s % 60),
+        Some(s @ 3600..86400) => format!("{}h {:02}m", s / 3600, s / 60 % 60),
+        Some(s @ 86400..) => format!("{}d {:02}h", s / 86400, s / 3600 % 24),
+        _ => "—".to_owned(),
+    }
 }
 
 fn append(history: &mut History, time: Instant, stats: &Stats, max_gap: Duration) {
@@ -153,7 +203,7 @@ fn axis(value: f64, index: usize) -> String {
     }
 }
 
-fn charts(history: &History) -> Vec<Metric> {
+fn charts(history: &History, elapsed: Option<i64>) -> Vec<Metric> {
     let Some(last) = history.back() else {
         return vec![];
     };
@@ -168,7 +218,7 @@ fn charts(history: &History) -> Vec<Metric> {
         disk,
         disk,
     ];
-    ["CPU", "Memory", "PIDs", "RX", "TX", "Read", "Write"]
+    let mut rows: Vec<_> = ["CPU", "Memory", "PIDs", "RX", "TX", "Read", "Write"]
         .into_iter()
         .enumerate()
         .map(|(i, title)| {
@@ -207,7 +257,43 @@ fn charts(history: &History) -> Vec<Metric> {
                 graph: graph(history, i, scales[i]),
             }
         })
-        .collect()
+        .collect();
+    // The compact strip and full plots always describe the same sample.
+    let trend = |index: usize, color: &str| {
+        let values: Vec<_> = history
+            .iter()
+            .skip(history.len().saturating_sub(32))
+            .filter_map(|sample| sample.values[index])
+            .collect();
+        sparkline(&values, color)
+    };
+    rows.extend([
+        Metric {
+            title: "CPU Usage".into(),
+            value: rows[0].value.clone(),
+            detail: format!("{} PIDs", rows[2].value).into(),
+            graph: trend(0, "#3b82f6"),
+        },
+        Metric {
+            title: "Memory".into(),
+            value: bytes(last.values[1].unwrap_or_default() as u64).into(),
+            detail: format!("{} · {}", rows[1].title, rows[1].value).into(),
+            graph: trend(1, "#10b981"),
+        },
+        Metric {
+            title: "Network I/O".into(),
+            value: format!("{} / {}", bytes(last.counters[0]), bytes(last.counters[1])).into(),
+            detail: rows[4].detail.clone(),
+            ..Default::default()
+        },
+        Metric {
+            title: "Uptime".into(),
+            value: uptime(elapsed).into(),
+            detail: "Time since the last container start".into(),
+            ..Default::default()
+        },
+    ]);
+    rows
 }
 
 pub fn record(ui: &AppWindow, stats: &HashMap<String, Stats>) {
@@ -233,7 +319,13 @@ pub fn record(ui: &AppWindow, stats: &HashMap<String, Stats>) {
 pub fn select(ui: &AppWindow) {
     let view = ui.global::<View>();
     let id = view.get_detail_key();
-    let rows = HISTORIES.with_borrow(|histories| histories.get(id.as_str()).map(charts));
+    let elapsed = STARTED.with_borrow(|times| {
+        times
+            .get(id.as_str())
+            .map(|start| (Utc::now() - *start).num_seconds())
+    });
+    let rows =
+        HISTORIES.with_borrow(|histories| histories.get(id.as_str()).map(|h| charts(h, elapsed)));
     if let Some(rows) = rows {
         view.set_charts(model(rows));
     } else if let Some(row) = view
@@ -258,6 +350,44 @@ pub fn select(ui: &AppWindow) {
 #[cfg(test)]
 mod tests {
     use super::*;
+
+    #[test]
+    fn restarts_invalidate_pending_samples_and_only_the_affected_history() {
+        reset();
+        let mut containers = ["a", "b"].map(|id| Container {
+            id: id.into(),
+            state: "running".into(),
+            started: "2026-01-01T00:00:00.001Z".into(),
+            ..Default::default()
+        });
+        let mut stats = HashMap::new();
+        started(&containers, &mut stats);
+        let pending = revision();
+        for c in &containers {
+            stats.insert(c.id.clone(), Stats::default());
+            HISTORIES.with_borrow_mut(|h| {
+                h.insert(c.id.clone(), History::new());
+            });
+        }
+        started(&containers, &mut stats);
+        assert_eq!(revision(), pending);
+        assert_eq!(stats.len(), 2);
+
+        containers[0].started = "2026-01-01T00:00:00.900Z".into();
+        started(&containers, &mut stats);
+        assert_ne!(revision(), pending);
+        assert!(!stats.contains_key("a") && stats.contains_key("b"));
+        HISTORIES.with_borrow(|h| assert!(!h.contains_key("a") && h.contains_key("b")));
+        reset();
+    }
+
+    #[test]
+    fn uptime_uses_only_valid_start_times() {
+        assert_eq!(uptime(None), "—");
+        assert_eq!(uptime(Some(-2)), "—");
+        assert_eq!(uptime(Some(3850)), "1h 04m");
+        assert_eq!(uptime(Some(93600)), "1d 02h");
+    }
 
     #[test]
     fn rates_respect_sample_spacing_and_resets() {

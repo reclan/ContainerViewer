@@ -17,7 +17,10 @@ export struct DiskBucket {
 
 export global DiskState {
     in-out property <[DiskBucket]> buckets;
+    in-out property <[int]> visible-indices;
     in-out property <string> total;
+    in-out property <string> volume-directory;
+    in-out property <string> badge;
     in-out property <string> reclaimable;
     in-out property <string> percent;
     in-out property <bool> loaded;
@@ -41,7 +44,8 @@ export global DiskState {
     in-out property <bool> volumes;
     in-out property <bool> cache;
     in-out property <bool> acknowledged;
-    in-out property <string> estimate: "0 B";
+    in-out property <bool> unavailable;
+    in-out property <string> estimate: "0.0 GB";
     out property <int> count: (images || dangling ? 1 : 0) + (cache ? 1 : 0)
         + (containers ? 1 : 0) + (volumes ? 1 : 0);
     callback recalculate();
@@ -54,7 +58,9 @@ export global DiskState {
         self.volumes = false;
         self.cache = false;
         self.acknowledged = false;
-        self.estimate = "0 B";
+        self.unavailable = false;
+        self.estimate = "0.0 GB";
+        self.filter();
     }
 
     public pure function chosen(kind: string) -> bool {
@@ -66,7 +72,7 @@ export global DiskState {
     }
 
     public function toggle(kind: string) {
-        if self.stage != 0 || View.busy || self.error != "" { return; }
+        if self.stage != 0 || View.busy || (self.error != "" && !self.chosen(kind)) { return; }
         if kind == "images" {
             self.images = !self.images;
             self.dangling = false;
@@ -137,18 +143,21 @@ component Action inherits Hit {
     in property <bool> primary;
     in property <bool> danger;
     private property <color> tint: danger ? #d13042 : primary ? Theme.accent : Theme.panel;
+    private property <color> hover-tint: primary ? (Theme.dark ? #2563eb : #1e40af)
+        : danger ? tint.darker(0.12) : Theme.hover;
+    width: content.preferred-width;
     height: 26px;
     border-radius: 4px;
     border-color: primary || danger ? transparent : Theme.line;
     border-width: 1px;
-    opacity: self.enabled ? 1 : 0.5;
-    background: self.hover ? (danger || primary ? tint.darker(0.12) : Theme.soft) : tint;
+    opacity: self.enabled ? 1 : 0.4;
+    background: self.hover ? hover-tint : tint;
     accessible-label: label;
-    HorizontalLayout {
-        padding-left: 12px;
-        padding-right: 12px;
+    content := HorizontalLayout {
+        padding-left: 9px;
+        padding-right: 9px;
         alignment: center;
-        spacing: 8px;
+        spacing: 5px;
         if root.icon.width > 0: Image {
             source: root.icon;
             colorize: text.color;
@@ -159,7 +168,7 @@ component Action inherits Hit {
         text := Label {
             text: root.label;
             color: root.danger || root.primary ? white : Theme.text;
-            font-weight: 550;
+            font-weight: 500;
             font-size: 11.5px;
         }
     }
@@ -204,7 +213,7 @@ component Chart inherits Rectangle {
             font-size: 10.5px; color: Theme.dim; horizontal-alignment: center;
         }
     }
-    Tooltip { text: @markdown("\{View.storage-root}  \n\{DiskState.reclaimable} reclaimable (\{DiskState.percent})"); }
+    Tooltip { text: @markdown("\{DiskState.total} total Docker storage  \n\{DiskState.reclaimable} estimated reclaimable (\{DiskState.percent})  \n\{View.storage-root}"); }
 }
 
 component Summary inherits Rectangle {
@@ -213,7 +222,7 @@ component Summary inherits Rectangle {
     VerticalLayout {
         alignment: start;
         padding: 16px;
-        Label { height: 16px; text: "Docker Storage Allocation"; font-size: 12.5px; font-weight: 600; }
+        Label { height: 17px; text: "Docker Storage Allocation"; font-size: 12.5px; font-weight: 600; }
         Rectangle { height: 18px; }
         Rectangle {
             width: 170px; height: 170px; cross-axis-self-alignment: center;
@@ -223,9 +232,9 @@ component Summary inherits Rectangle {
         // Dangling images are already included in the images slice.
         for group[i] in DiskState.buckets: Hit {
             visible: group.kind != "dangling";
-            height: group.kind == "dangling" ? 0px : 24px;
+            height: group.kind == "dangling" ? 0px : 24.5px;
             enabled: group.kind != "dangling" && DiskState.stage == 0;
-            accessible-label: "View " + group.title;
+            accessible-label: "View " + group.title + " · " + group.size + " total";
             background: self.hover ? Theme.hover : transparent;
             clicked => { DiskState.show(i); }
             Tooltip { text: @markdown("\{group.title} · \{group.percent} of storage  \n\{group.total} total · \{group.active} in use · \{group.unused} unused"); }
@@ -247,21 +256,43 @@ component ScopeRow inherits Rectangle {
     in property <bool> header;
     in property <DiskBucket> group;
     in property <int> index;
+    in property <bool> alternate;
     private property <bool> chosen: DiskState.chosen(group.kind);
     private property <bool> protected: group.kind == "active";
-    private property <length> name-width: max(180px, (self.width - 36px) * 0.35);
-    private property <length> count-width: max(102px, (self.width - 36px) * 0.15);
-    private property <length> amount-width: max(113px, (self.width - 36px) * 0.20);
+    private property <length> name-width: max(185px, (self.width - 36px) * 32 / 92);
+    private property <length> count-width: max(102px, (self.width - 36px) * 14 / 92);
+    private property <length> amount-width: max(101px, (self.width - 36px) * 18 / 92);
+    pure function path() -> string {
+        if group.total == "0" { return "—"; }
+        if protected { return "In use by active containers"; }
+        if group.kind == "cache" { return "Managed by BuildKit"; }
+        if group.kind == "volumes" {
+            return DiskState.volume-directory == "" ? "Individual mountpoints" : DiskState.volume-directory;
+        }
+        return View.storage-root == "" ? "—" : View.storage-root + " (data root)";
+    }
+    pure function path-hint() -> string {
+        if header { return "Paths refer to the selected Docker Engine."; }
+        if group.total == "0" { return "No objects in this category."; }
+        if protected { return "Docker keeps the writable layers of active containers."; }
+        if group.kind == "cache" { return "Docker reports cache usage without a BuildKit directory."; }
+        if group.kind == "volumes" {
+            return DiskState.volume-directory == "" ? "Open Volumes to inspect individual mountpoints."
+                : "Common directory of the mountpoints reported by Docker.";
+        }
+        return "Docker reports the engine data root. The storage driver manages individual layer paths.";
+    }
     height: header ? 26px : 28px;
-    background: header ? Theme.header : title.hover || selector.hover ? Theme.hover :
-        mod(index, 2) == 0 ? Theme.panel : Theme.alt;
+    background: header ? Theme.header : title.hover || selector.hover || row-hover.has-hover ? Theme.hover :
+        alternate ? Theme.alt : Theme.panel;
+    row-hover := TouchArea { enabled: !root.header; }
     Rectangle { y: parent.height - 1px; height: 1px; background: root.header ? Theme.line : Theme.subtle; }
     HorizontalLayout {
         x: 0px; y: 0px; width: 100%; height: 100%;
         selector := Hit {
             width: 36px;
-            enabled: !root.header && root.group.eligible && !View.busy
-                && DiskState.stage == 0 && DiskState.error == "";
+            enabled: !root.header && !View.busy && DiskState.stage == 0
+                && (root.chosen || (root.group.eligible && DiskState.error == ""));
             accessible-role: checkbox;
             accessible-label: root.group.category;
             accessible-checkable: true;
@@ -269,13 +300,13 @@ component ScopeRow inherits Rectangle {
             clicked => { DiskState.toggle(root.group.kind); }
             if !root.header && !root.protected: Rectangle {
                 width: 13px; height: 13px;
-                border-radius: 3px; border-width: 1px;
+                border-radius: 2px; border-width: 1px;
                 opacity: selector.enabled ? 1 : 0.45;
                 border-color: root.chosen || selector.hover ? Theme.accent : Theme.dim;
                 background: root.chosen ? Theme.accent : Theme.input;
                 if root.chosen: Image { source: @image-url("icons/check.svg"); colorize: white; width: 11px; height: 11px; }
             }
-            if root.header: Rectangle { x: parent.width - 1px; width: 1px; background: Theme.strong; }
+            if root.header: Rectangle { x: parent.width - 1px; width: 1px; background: Theme.subtle; }
         }
         title := Hit {
             width: root.name-width;
@@ -285,25 +316,26 @@ component ScopeRow inherits Rectangle {
             Label {
                 x: 8px; width: parent.width - 16px;
                 text: root.header ? "Category" : root.group.category;
-                color: root.header ? Theme.muted : title.hover ? Theme.accent : Theme.text;
+                color: root.header ? Theme.muted : root.chosen && !root.group.eligible ? Theme.red :
+                    title.hover ? Theme.accent : Theme.text;
                 font-size: root.header ? 10.5px : 12px;
                 font-weight: root.header ? 600 : 500;
             }
             Tooltip { text: @markdown("\{root.header ? "Select a category to see its resources" : "View " + root.group.category}"); }
-            if root.header: Rectangle { x: parent.width - 1px; width: 1px; background: Theme.strong; }
+            if root.header: Rectangle { x: parent.width - 1px; width: 1px; background: Theme.subtle; }
         }
         Rectangle {
             horizontal-stretch: 1;
             Label {
                 x: 8px; width: parent.width - 16px;
-                text: root.header ? "Path" : View.storage-root == "" ? "—" : View.storage-root;
+                text: root.header ? "Path" : root.path();
                 color: Theme.muted;
                 font-size: root.header ? 10.5px : 11px;
                 font-family: root.header ? "" : Theme.mono;
                 font-weight: root.header ? 600 : 400;
-                Tooltip { text: @markdown("Docker data root · \{View.storage-root == "" ? "unavailable" : View.storage-root}"); }
+                Tooltip { text: @markdown("\{root.header ? "" : root.path()}  \n\{root.path-hint()}"); }
             }
-            if root.header: Rectangle { x: parent.width - 1px; width: 1px; background: Theme.strong; }
+            if root.header: Rectangle { x: parent.width - 1px; width: 1px; background: Theme.subtle; }
         }
         Rectangle {
             width: root.count-width;
@@ -313,14 +345,14 @@ component ScopeRow inherits Rectangle {
                 color: Theme.muted; font-size: root.header ? 10.5px : 12px;
                 font-weight: root.header ? 600 : 400;
             }
-            if root.header: Rectangle { x: parent.width - 1px; width: 1px; background: Theme.strong; }
+            if root.header: Rectangle { x: parent.width - 1px; width: 1px; background: Theme.subtle; }
         }
         Rectangle {
             width: root.amount-width;
             Label {
                 x: 8px; width: parent.width - 16px;
-                text: root.header ? "Est. reclaimable" : root.group.reclaimable;
-                color: root.header ? Theme.muted : root.group.reclaimable == "0 B" ? Theme.dim : Theme.accent;
+                text: root.header ? "Reclaimable" : root.group.reclaimable;
+                color: root.header ? Theme.muted : root.group.reclaimable == "0.0 GB" ? Theme.dim : Theme.accent;
                 font-size: root.header ? 10.5px : 12px; font-weight: 600;
                 font-family: root.header ? "" : Theme.mono;
                 horizontal-alignment: right;
@@ -332,11 +364,22 @@ component ScopeRow inherits Rectangle {
 
 component Overview inherits HorizontalLayout {
     in property <bool> compact;
+    private property <string> query: View.query;
+    changed query => { DiskState.filter(); }
     Summary { width: root.compact ? 230px : 280px; }
     VerticalLayout {
         horizontal-stretch: 1;
         ScopeRow { header: true; }
-        for group[i] in DiskState.buckets: ScopeRow { group: group; index: i; }
+        for bucket-index[i] in DiskState.visible-indices: ScopeRow {
+            group: DiskState.buckets[bucket-index];
+            index: bucket-index;
+            alternate: mod(i, 2) == 1;
+        }
+        if DiskState.visible-indices.length == 0: Label {
+            text: root.query == "" ? "No storage categories reported by Docker." :
+                "No matching categories. Clear the filter to show all categories.";
+            horizontal-alignment: center; height: 68px; font-size: 12px; color: Theme.muted;
+        }
         Rectangle { vertical-stretch: 1; }
         Rectangle {
             height: 40px;
@@ -346,15 +389,16 @@ component Overview inherits HorizontalLayout {
                 padding-left: 12px; padding-right: 12px; spacing: 10px;
                 Label {
                     horizontal-stretch: 1;
-                    text: root.width < 880px ? "Active workloads and mounted volumes are protected." :
+                    text: DiskState.unavailable ? "Uncheck unavailable categories to continue." :
+                        root.width < 880px ? "Active workloads and mounted volumes are protected." :
                         "Active workloads and mounted volumes are protected from pruning.";
-                    font-size: 11.5px; color: Theme.muted;
+                    font-size: 11.5px; color: DiskState.unavailable ? Theme.red : Theme.muted;
                 }
                 Action {
                     cross-axis-self-alignment: center;
-                    width: 149px; primary: true;
+                    primary: true;
                     label: "Reclaim " + DiskState.estimate;
-                    enabled: !View.busy && !DiskState.busy && DiskState.error == ""
+                    enabled: !View.busy && !DiskState.busy && DiskState.error == "" && !DiskState.unavailable
                         && DiskState.stage == 0 && DiskState.count > 0;
                     clicked => { DiskState.acknowledged = false; DiskState.stage = 2; }
                     Tooltip { text: @markdown("Review the selected categories. Reclaimed space is an estimate."); }
@@ -444,6 +488,8 @@ component Details inherits Rectangle {
             Label { text: root.group.title; font-size: 16px; font-weight: 600; horizontal-stretch: 1; }
             Field {
                 width: 224px; height: 32px; search: true;
+                private property <int> serial: View.focus-serial;
+                changed serial => { if View.page == 5 && DiskState.selected >= 0 { self.focus(); } }
                 value <=> DiskState.query;
                 hint: "Search names or IDs";
                 edited => { DiskState.filter(); }

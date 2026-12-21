@@ -12,7 +12,7 @@ import { ContextPicker } from "contexts.slint";
 import { Logs } from "logs.slint";
 import { DiskUsage, DiskState } from "disk.slint";
 export { Theme }
-export { View, Item, Metric, ContextItem } from "state.slint";
+export { View, Item, Metric, ContextItem, PortLabel } from "state.slint";
 export { LogState, LogEntry, LogSource } from "logs.slint";
 export { DiskState, DiskBucket, DiskEntry } from "disk.slint";
 
@@ -39,7 +39,7 @@ export component AppWindow inherits Window {
     forward-focus: shortcuts;
     shortcuts := FocusScope {
         key-pressed(e) => {
-            if e.text == "/" && View.dialog == "" && View.page != 5 && DiskState.stage == 0 {
+            if e.text == "/" && View.dialog == "" && DiskState.stage == 0 {
                 View.maximized = false;
                 View.focus-search();
                 return accept;
@@ -53,7 +53,7 @@ export component AppWindow inherits Window {
             if e.modifiers.control && e.text == "t" { Theme.dark = !Theme.dark; View.persist(); return accept; }
             if e.text == Key.Escape && View.detail != "" { View.action("back",""); return accept; }
             if e.text == Key.Return && e.modifiers.control && View.detail != "" { View.maximized = !View.maximized; return accept; }
-            if e.modifiers.control && e.text == "f" && View.page != 5 { View.maximized = false; View.focus-search(); return accept; }
+            if e.modifiers.control && e.text == "f" { View.maximized = false; View.focus-search(); return accept; }
             reject
         }
         VerticalLayout {
@@ -103,13 +103,17 @@ export component AppWindow inherits Window {
             status := StatusBar { }
         }
         if View.notice != "": Rectangle {
-            y: root.height - self.height - 35px; width: min(root.width - 64px, note.preferred-width + 90px);
-            height: max(43px, note.preferred-height + 20px); border-radius: 6px; background: #16223a;
+            x: root.width - self.width - 14px; y: root.height - self.height - 34px;
+            width: min(root.width - 64px, note.preferred-width + 65px);
+            height: min(root.height - 90px, max(28px, note.preferred-height + 10px));
+            border-radius: 5px; background: Theme.text;
             HorizontalLayout {
-                cross-axis-alignment: center; padding-left: 14px; padding-right: 8px; spacing: 10px;
-                Glyph { source: View.fail ? @image-url("icons/triangle-alert.svg") : @image-url("icons/circle-check.svg"); colorize: View.fail ? #ff8799 : #45daac; }
-                note := Label { text: View.notice; color: white; wrap: word-wrap; }
-                Button { flat: true; ink: #91a3bf; icon: @image-url("icons/x.svg"); tip: "Dismiss"; clicked => { View.notice = ""; } }
+                cross-axis-alignment: center; padding-left: 10px; padding-right: 4px; spacing: 6px;
+                Glyph { size: 13px; source: View.fail ? @image-url("icons/triangle-alert.svg") : @image-url("icons/circle-check.svg");
+                    colorize: View.fail ? (Theme.dark ? #b91c1c : #ff8799) : (Theme.dark ? #047857 : #45daac); }
+                note := Label { text: View.notice; font-size: 11.5px; color: Theme.panel; wrap: word-wrap; }
+                Button { flat: true; ink: Theme.dim; width: 20px; height: 20px; inset: 4px; size: 12px;
+                    icon: @image-url("icons/x.svg"); tip: "Dismiss"; clicked => { View.notice = ""; } }
             }
         }
         if View.dialog == "contexts": ContextPicker { anchor: status.context-x; }

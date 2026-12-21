@@ -3,8 +3,8 @@ import { Theme } from "theme.slint";
 import { View } from "state.slint";
 import { Field, Check } from "controls.slint";
 
-export struct LogSource { id: string, name: string, selected: bool, tint: color }
-export struct LogEntry { timestamp: string, stamp: string, source: string, tint: color, stream: string, level: string, prefix: string, message: string }
+export struct LogSource { id: string, name: string, selected: bool }
+export struct LogEntry { timestamp: string, stamp: string, source: string, stream: string, level: string, prefix: string, message: string }
 
 export global LogState {
     in-out property <[LogSource]> sources;
@@ -23,6 +23,9 @@ export global LogState {
     in-out property <string> notice;
     in-out property <bool> active;
     in-out property <bool> tools;
+    in-out property <bool> global-tools;
+    out property <bool> filtered: query != "" || stream-index > 0 || time-index > 0
+        || selection-count != sources.length;
     in-out property <bool> loading;
     in-out property <bool> paused;
     in-out property <bool> tracking: true;
@@ -217,22 +220,22 @@ component LogRow inherits Rectangle {
     in property <LogEntry> entry;
     in property <length> available;
     private property <length> stamp-width: LogState.timestamps ? 94px : 0px;
-    private property <length> name-width: LogState.only-id == "" ? min(150px, available * 0.21) : 0px;
-    private property <length> prefix: 12px + stamp-width + 52px + name-width;
+    private property <length> name-width: LogState.only-id == "" ? min(140px, available * 0.21) : 0px;
+    private property <length> prefix: 12px + stamp-width + 48px + name-width;
     private property <string> level: entry.level;
     x: 0px;
     width: LogState.wrap ? available : max(available, prefix + 12px + detail.preferred-width);
-    height: max(17.5px, detail.preferred-height + 1px);
+    height: max(17.25px, detail.preferred-height + 1px);
     if LogState.timestamps: Text {
         x: 12px; y: 0px;
         width: root.stamp-width;
         text: root.entry.stamp;
         Tooltip { text: @markdown("\{root.entry.timestamp}"); }
-        color: #848fa0;
+        color: #6b7280;
         font-family: Theme.mono; font-size: 11.5px;
     }
     Text {
-        x: 12px + root.stamp-width; y: 0px; width: 52px;
+        x: 12px + root.stamp-width; y: 0px; width: 48px;
         text: root.level != "" ? root.level : root.entry.stream;
         Tooltip { text: @markdown("\{root.entry.stream}"); }
         color: root.level == "ERROR" || root.level == "FATAL" || root.level == "PANIC" ? #f87171
@@ -241,12 +244,12 @@ component LogRow inherits Rectangle {
         font-family: Theme.mono; font-size: 11.5px;
     }
     if LogState.only-id == "": Text {
-        x: 64px + root.stamp-width; y: 0px;
+        x: 60px + root.stamp-width; y: 0px;
         width: root.name-width - 10px;
         text: root.entry.source;
         Tooltip { text: @markdown("\{root.entry.source}"); }
         overflow: elide;
-        color: root.entry.tint;
+        color: #34d399;
         font-family: Theme.mono; font-size: 11.5px;
     }
     detail := TextInput {
@@ -272,7 +275,9 @@ export component Logs inherits Rectangle {
     private property <[LogEntry]> feed: LogState.rows;
     private property <bool> wide: self.width >= (View.page == 2 ? 910px : 745px);
     private property <bool> narrow: self.width < 780px && View.page == 2;
-    private property <bool> toolbar: View.page == 2 || LogState.tools;
+    private property <bool> toolbar: View.page == 2 ? LogState.global-tools : LogState.tools;
+    private property <int> focus-serial: View.focus-serial;
+    changed focus-serial => { if View.page == 2 { LogState.global-tools = true; } }
     private property <string> status: LogState.paused ? "Paused" : View.interval == 0 ? "Manual" : !root.playing ? "Paused"
         : LogState.selection-count == 0 || (!root.has-lines && LogState.error != "") ? "Idle" : "Live";
     private property <string> count: root.feed.length + (root.feed.length == 1 ? " line" : " lines");
@@ -332,6 +337,7 @@ export component Logs inherits Rectangle {
                     chosen(i) => { LogState.tail-index = i; LogState.fetch(true); }
                 }
                 Field {
+                    init => { self.focus(); }
                     private property <int> serial: View.focus-serial;
                     changed serial => { if View.page == 2 { self.focus(); } }
                     height: 23px;
@@ -352,10 +358,10 @@ export component Logs inherits Rectangle {
                     color: Theme.muted; font-size: 11px; vertical-alignment: center;
                     Tooltip { text: @markdown("\{root.status} · \{root.count}"); }
                 }
-                if View.interval > 0 || LogState.paused: LogButton {
+                if View.interval > 0 || LogState.paused || !LogState.tracking: LogButton {
                     width: 23px;
-                    icon: root.playing ? @image-url("icons/pause.svg") : @image-url("icons/play.svg");
-                    hint: root.playing ? "Pause" : "Resume";
+                    icon: root.playing ? @image-url("icons/pause.svg") : LogState.paused ? @image-url("icons/play.svg") : @image-url("icons/chevron-down.svg");
+                    hint: root.playing ? "Pause logs" : LogState.paused ? "Resume logs" : "Jump to latest";
                     enabled: LogState.selection-count > 0;
                     clicked => { LogState.toggle-pause(); }
                 }
@@ -423,15 +429,16 @@ export component Logs inherits Rectangle {
                 font-family: Theme.mono; font-size: 11.5px;
             }
             list := ListView {
-                private property <length> gutter: 76px + (LogState.timestamps ? 94px : 0px)
-                    + (LogState.only-id == "" ? min(150px, self.visible-width * 0.21) : 0px);
+                private property <length> gutter: 72px + (LogState.timestamps ? 94px : 0px)
+                    + (LogState.only-id == "" ? min(140px, self.visible-width * 0.21) : 0px);
                 content-width: LogState.wrap ? self.visible-width : max(self.visible-width, gutter + measure.preferred-width);
                 changed content-width => {
                     self.content-x = max(self.visible-width - self.content-width, min(self.content-x, 0px));
                 }
-                y: parent.height < 70px ? 2px : 7px;
+                y: parent.height < 70px ? 2px : 8px;
                 height: max(1px, parent.height - self.y - min(self.y, 4px));
                 width: parent.width;
+                changed height => { if LogState.tracking { root.end(); } }
                 scrolled => {
                     if self.content-height + self.content-y <= self.visible-height + 10px {
                         LogState.tracking = true;
@@ -453,14 +460,16 @@ export component Logs inherits Rectangle {
                     : LogState.records.length > 0 ? "No matching log lines"
                     : "No logs in this time range";
             }
-            if !LogState.tracking && root.has-lines: LogButton {
-                y: max(0px, parent.height - 32px);
+        }
+        if View.page == 2 && !root.toolbar && (LogState.paused || (!LogState.tracking && root.has-lines)): HorizontalLayout {
+            height: 30px; alignment: center; cross-axis-alignment: center;
+            LogButton {
                 width: 126px;
-                label: "Jump to latest";
-                icon: @image-url("icons/chevron-down.svg");
+                label: LogState.paused ? "Resume logs" : "Jump to latest";
+                icon: LogState.paused ? @image-url("icons/play.svg") : @image-url("icons/chevron-down.svg");
                 terminal: true;
                 checked: true;
-                clicked => { root.end(); if !LogState.paused { LogState.fetch(false); } }
+                clicked => { LogState.paused = false; root.end(); LogState.fetch(false); }
             }
         }
     }
