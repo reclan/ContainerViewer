@@ -1,0 +1,112 @@
+import { ScrollView } from "std-widgets.slint";
+import { Theme } from "theme.slint";
+import { View } from "state.slint";
+import { Label, Button, Glyph } from "controls.slint";
+
+export component ContextPicker inherits FocusScope {
+    in property <length> anchor;
+    private property <int> cursor <=> View.context-cursor;
+    private property <length> row-height: 38px;
+    init => { self.focus(); }
+
+    function dismiss() {
+        if !View.busy { View.dialog = ""; }
+    }
+    function choose(index: int) {
+        if View.busy || index < 0 || index >= View.contexts.length { return; }
+        root.cursor = index;
+        let item = View.contexts[index];
+        if item.label == View.context && View.online == 1 { root.dismiss(); }
+        else { View.switch-context(item.name); }
+    }
+    changed cursor => {
+        let top = root.cursor * root.row-height;
+        if top < -list.content-y { list.content-y = -top; }
+        if top + root.row-height > list.visible-height - list.content-y {
+            list.content-y = list.visible-height - top - root.row-height;
+        }
+    }
+    capture-key-pressed(e) => {
+        if View.busy { return accept; }
+        if e.text == Key.Escape || (e.modifiers.control && e.text == "k") { root.dismiss(); }
+        if e.text == Key.F5 { View.list-contexts(); }
+        if View.contexts.length > 0 {
+            if e.text == Key.DownArrow { root.cursor = min(root.cursor + 1, View.contexts.length - 1); }
+            if e.text == Key.UpArrow { root.cursor = max(0, root.cursor - 1); }
+            if e.text == Key.Return { root.choose(root.cursor); }
+        }
+        accept
+    }
+
+    TouchArea { clicked => { root.dismiss(); } }
+    Rectangle {
+        x: root.anchor; y: root.height - 26px - self.height;
+        width: 280px; height: contents.preferred-height;
+        background: Theme.panel; border-width: 1px; border-color: Theme.strong; border-radius: 5px;
+        drop-shadow-color: Theme.dark ? #0009 : #10192830;
+        drop-shadow-blur: 14px; drop-shadow-offset-y: 3px;
+        TouchArea { }
+        contents := VerticalLayout {
+            padding: 5px; spacing: 4px;
+            HorizontalLayout {
+                height: 22px; padding-left: 6px; padding-right: 2px; cross-axis-alignment: center;
+                Label { text: "Docker context"; font-size: 11.5px; font-weight: 600; }
+                Button {
+                    flat: true; width: 20px; height: 20px; size: 11px; inset: 4px;
+                    icon: @image-url("icons/refresh-cw.svg"); tip: "Refresh contexts · F5";
+                    enabled: !View.busy && !View.contexts-loading;
+                    clicked => { View.list-contexts(); }
+                }
+            }
+            Rectangle { height: 1px; background: Theme.line; }
+            if View.contexts-loading: Label {
+                text: "Loading Docker contexts…"; height: 34px; horizontal-alignment: center;
+                color: Theme.muted; font-size: 11.5px;
+            }
+            list := ScrollView {
+                height: min(View.contexts.length, 8) * root.row-height;
+                content-width: self.visible-width;
+                content-height: View.contexts.length * root.row-height;
+                horizontal-scrollbar-policy: always-off;
+                for item[i] in View.contexts: Rectangle {
+                    y: i * root.row-height; x: 0;
+                    width: list.visible-width; height: root.row-height;
+                    // Mark the connected context independently of keyboard focus.
+                    background: i == root.cursor ? Theme.wash : hit.has-hover ? Theme.hover : transparent;
+                    border-radius: 3px;
+                    accessible-role: button;
+                    accessible-label: "\{item.label} · \{item.endpoint}";
+                    accessible-action-default => { root.choose(i); }
+                    HorizontalLayout {
+                        padding-left: 6px; padding-right: 6px; padding-top: 5px; padding-bottom: 5px; spacing: 6px; cross-axis-alignment: center;
+                        VerticalLayout {
+                            horizontal-stretch: 1; min-width: 0;
+                            Label { text: item.label; font-size: 11.5px; font-weight: 550; }
+                            Label {
+                                text: item.label == View.connecting ? "Connecting…" : item.endpoint;
+                                color: Theme.muted; font-size: 10px; font-family: Theme.mono;
+                            }
+                        }
+                        if item.label == View.context: Glyph { size: 13px; source: @image-url("icons/check.svg"); colorize: Theme.accent; }
+                    }
+                    hit := TouchArea {
+                        enabled: !View.busy; mouse-cursor: pointer;
+                        clicked => { root.choose(i); }
+                    }
+                }
+            }
+            if View.context-error != "": HorizontalLayout {
+                padding-left: 6px; padding-right: 6px; padding-top: 3px; padding-bottom: 3px;
+                Label {
+                    text: View.context-error; color: Theme.red; wrap: word-wrap; font-size: 11px;
+                    max-height: 112px;
+                }
+            }
+            Rectangle { height: 1px; background: Theme.line; }
+            HorizontalLayout {
+                height: 17px; padding-left: 6px;
+                Label { text: "Changes apply only to this window."; font-size: 10px; color: Theme.muted; }
+            }
+        }
+    }
+}

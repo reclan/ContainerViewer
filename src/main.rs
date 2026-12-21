@@ -1,12 +1,14 @@
 #![recursion_limit = "512"]
 slint::include_modules!();
 pub use container_viewer::docker;
+mod contexts;
 mod details;
 mod disk;
 mod logs;
 mod operations;
 mod resources;
 mod stats;
+mod telemetry;
 mod volume_tools;
 use resources::{Data, page_config};
 use serde::{Deserialize, Serialize};
@@ -69,9 +71,13 @@ fn work<R: Send + 'static>(
     then: impl FnOnce(&AppWindow, R) + 'static,
 ) {
     let weak = ui.as_weak();
+    let generation = ui.global::<View>().get_generation();
+    let session = docker::snapshot();
     slint::spawn_local(async move {
-        let result = blocking::unblock(task).await;
-        if let Some(ui) = weak.upgrade() {
+        let result = blocking::unblock(move || session.run(task)).await;
+        if let Some(ui) = weak.upgrade()
+            && ui.global::<View>().get_generation() == generation
+        {
             then(&ui, result);
         }
     })
@@ -175,6 +181,69 @@ impl PageData {
     }
 }
 
+fn engine_status(view: &View<'_>, info: &docker::Info) {
+    view.set_context(info.context.as_str().into());
+    view.set_engine(format!("Docker {}", info.version).into());
+    view.set_runtime(if info.cgroup_version.is_empty() {
+        info.driver.as_str().into()
+    } else {
+        format!("{} · cgroup{}", info.driver, info.cgroup_version).into()
+    });
+    view.set_version(format!("v{}", info.version).into());
+    view.set_container_count(
+        (info.running + info.paused + info.stopped)
+            .to_string()
+            .into(),
+    );
+    view.set_image_count(info.images.to_string().into());
+    view.set_volume_count(
+        info.volume_count
+            .map(|n| n.to_string())
+            .unwrap_or_default()
+            .into(),
+    );
+    view.set_storage_root(info.storage_root.as_str().into());
+    view.set_endpoint(info.endpoint.as_str().into());
+}
+
+fn host_usage(view: &View<'_>, host: Option<telemetry::Host>) {
+    let cpu = host.and_then(|h| h.cpu);
+    view.set_cpu_load(cpu.unwrap_or_default() as f32 / 100.0);
+    view.set_host_cpu(cpu.map(|n| format!("{n:.1}%")).unwrap_or_default().into());
+    let (amount, ratio) = host
+        .map(|h| {
+            let gib = (1u64 << 30) as f64;
+            let (used, total) = (h.memory_used as f64 / gib, h.memory_total as f64 / gib);
+            (format!("{used:.1} / {total:.1}G"), (used / total) as f32)
+        })
+        .unwrap_or_default();
+    view.set_mem_load(ratio);
+    view.set_host_mem(amount.into());
+}
+
+// Reading disk usage and Buildx can take considerably longer than listing
+// containers. Populate their badges separately without delaying the first frame.
+fn sidebar_counts(ui: &AppWindow) {
+    work(
+        ui,
+        || docker::builds().map(|v| v.len()),
+        |win, count| {
+            let view = win.global::<View>();
+            if view.get_build_count().is_empty()
+                && let Ok(n) = count
+            {
+                view.set_build_count(n.to_string().into());
+            }
+        },
+    );
+    work(ui, docker::disk_size, |win, size| {
+        if let Ok(size) = size {
+            win.global::<View>()
+                .set_disk_total(resources::bytes(size).into());
+        }
+    });
+}
+
 fn refresh(ui: &AppWindow, state: &State, force: bool) {
     let view = ui.global::<View>();
     if view.get_loading() && !force {
@@ -196,6 +265,7 @@ fn refresh(ui: &AppWindow, state: &State, force: bool) {
         ui,
         move || {
             let info = docker::info();
+            let host = info.as_ref().ok().and_then(telemetry::sample);
             let data = match page {
                 0 | 2 => docker::containers().map(PageData::Containers),
                 1 => docker::images().map(PageData::Images),
@@ -203,34 +273,36 @@ fn refresh(ui: &AppWindow, state: &State, force: bool) {
                 4 => docker::builds().map(PageData::Builds),
                 _ => Ok(PageData::Disk),
             };
-            (info, data)
+            (info, host, data)
         },
-        move |ui, (engine, result)| {
+        move |ui, (engine, host, result)| {
             let view = ui.global::<View>();
             let mut data = state.borrow_mut();
             if data.request != revision || page != view.get_page() {
                 return;
             }
             view.set_loading(false);
+            host_usage(&view, host);
             view.set_online(if engine.is_ok() { 1 } else { 0 });
             let mut error = String::new();
             match engine {
                 Ok(info) => {
-                    view.set_context(info.context.as_str().into());
-                    view.set_engine(format!("Docker {}", info.version).into());
+                    engine_status(&view, &info);
                     data.engine = info;
                 }
                 Err(e) => {
                     error = e.to_string();
                     view.set_engine("Unavailable".into());
+                    view.set_runtime("Offline".into());
+                    view.set_version("".into());
                 }
             }
             if view.get_page() != 0 && view.get_online() == 1 {
                 view.set_summary(
                     format!(
-                        "{} running   ·   {} containers",
-                        data.engine.running,
-                        data.engine.running + data.engine.paused + data.engine.stopped
+                        "{} containers ({} running)",
+                        data.engine.running + data.engine.paused + data.engine.stopped,
+                        data.engine.running
                     )
                     .into(),
                 );
@@ -271,8 +343,14 @@ fn refresh(ui: &AppWindow, state: &State, force: bool) {
                             }
                             data.images = v;
                         }
-                        PageData::Volumes(v) => data.volumes = v,
-                        PageData::Builds(v) => data.builds = v,
+                        PageData::Volumes(v) => {
+                            view.set_volume_count(v.len().to_string().into());
+                            data.volumes = v;
+                        }
+                        PageData::Builds(v) => {
+                            view.set_build_count(v.len().to_string().into());
+                            data.builds = v;
+                        }
                         PageData::Disk => {}
                     }
                 }
@@ -284,9 +362,12 @@ fn refresh(ui: &AppWindow, state: &State, force: bool) {
             data.render(ui);
             if page == 0 && !data.initial_inspector_shown && view.get_error().is_empty() {
                 data.initial_inspector_shown = true;
+                if view.get_build_count().is_empty() {
+                    sidebar_counts(ui);
+                }
                 if let Some(first) = view.get_rows().iter().find(|r| r.running && !r.group) {
                     drop(data);
-                    operations::handle(ui, &state, "Stats", first.key.as_str());
+                    operations::handle(ui, &state, "Logs", first.key.as_str());
                 }
             }
         },
@@ -325,6 +406,13 @@ fn main() -> anyhow::Result<()> {
     let state = State::default();
     disk::init(&ui, &state);
     logs::init(&ui);
+    // A disconnected daemon may never return ClientInfo. The local CLI can
+    // still identify the selected context, so the picker works while offline.
+    work(&ui, docker::context_name, |win, result| {
+        if let Ok(name) = result {
+            win.global::<View>().set_context(name.into());
+        }
+    });
     macro_rules! listen{
         ($handler:ident,|$ui:ident,$data:ident $(,$arg:ident)*| $body:expr) => {{
             let weak=ui.as_weak();
@@ -332,6 +420,12 @@ fn main() -> anyhow::Result<()> {
             view.$handler(move |$($arg),*|{if let Some($ui)=weak.upgrade(){$body}});
         }}
     }
+    listen!(on_list_contexts, |win, _data| contexts::list(&win));
+    listen!(on_switch_context, |win, data, name| contexts::connect(
+        &win,
+        &data,
+        name.to_string()
+    ));
     listen!(on_navigate, |win, data, p| navigate(&win, &data, p));
     listen!(on_update, |win, data| data.borrow_mut().render(&win));
     listen!(on_refresh, |win, data| {

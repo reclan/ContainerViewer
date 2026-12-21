@@ -46,6 +46,19 @@ pub fn bytes(size: u64) -> String {
     unreachable!()
 }
 
+fn compact_memory(bytes: u64) -> String {
+    if bytes == 0 {
+        return "0M".into();
+    }
+    if bytes < 1 << 20 {
+        return format!("{}K", bytes.div_ceil(1 << 10));
+    }
+    if bytes >= 10 << 30 {
+        return format!("{:.1}G", bytes as f64 / (1u64 << 30) as f64);
+    }
+    format!("{}M", bytes >> 20)
+}
+
 fn elapsed(s: i64) -> String {
     match s {
         0..60 => format!("{s}s"),
@@ -136,8 +149,8 @@ fn sparkline(vals: &[f64], color: &str) -> slint::Image {
 pub fn page_config(view: &View<'_>) {
     let (cols, filters): (&[&str], &[&str]) = match view.get_page() {
         0 => (
-            &["Name", "Status", "Image", "Ports", "CPU", "Memory"],
-            &["All", "Running", "Paused", "Stopped"],
+            &["Name", "State", "Image", "Ports", "CPU", "Mem"],
+            &["All", "Running", "Paused", "Exited"],
         ),
         1 => (
             &[
@@ -146,17 +159,31 @@ pub fn page_config(view: &View<'_>) {
                 "Tag",
                 "Size",
                 "In use by",
-                "Created",
+                "Age",
+                "Image ID",
             ],
             &["All", "In use", "Unused", "Dangling"],
         ),
         3 => (
-            &["Name", "Status", "Driver", "Size", "Links", "Created"],
+            &[
+                "Volume Name",
+                "Status",
+                "Driver",
+                "Size",
+                "Mounted By",
+                "Created",
+            ],
             &["All", "In use", "Unused"],
         ),
         4 => (
             &[
-                "Build", "Status", "Builder", "Duration", "Cached", "Started",
+                "Target",
+                "Status",
+                "Builder",
+                "Duration",
+                "Cache",
+                "Completed",
+                "Build ID",
             ],
             &["All", "Completed", "Failed", "Running"],
         ),
@@ -169,7 +196,7 @@ pub fn page_config(view: &View<'_>) {
 impl Data {
     pub fn metrics(&mut self, ui: &AppWindow) {
         let view = ui.global::<View>();
-        let cpu = self.stats.values().map(|s| s.cpu).sum::<f64>();
+        let cpu = self.stats.values().fold(0.0, |total, s| total + s.cpu);
         let ram = self.stats.values().map(|s| s.memory).sum::<u64>();
         let rx = self.stats.values().map(|s| s.net_in).sum::<u64>();
         let tx = self.stats.values().map(|s| s.net_out).sum::<u64>();
@@ -180,18 +207,18 @@ impl Data {
         let metrics = [
             (
                 "CPU",
-                format!("{cpu:.2}%"),
+                format!("{cpu:.1}%"),
                 format!("{} cores", self.engine.cpus),
-                "#5486f5",
+                "#3b82f6",
             ),
             (
-                "Memory",
+                "MEM",
                 bytes(ram),
                 format!("of {}", bytes(self.engine.memory)),
-                "#9463eb",
+                "#10b981",
             ),
             (
-                "Network",
+                "NET",
                 bytes(rx + tx),
                 format!("↓ {}  ↑ {}", bytes(rx), bytes(tx)),
                 "#12b397",
@@ -242,6 +269,26 @@ impl Data {
         }
     }
 
+    pub fn update_commands(&self, view: &View<'_>) {
+        let key = view.get_detail_key();
+        let targets = self.containers.iter().filter(|c| {
+            if self.selected.is_empty() {
+                key == c.id.as_str() && self.visible.contains(&c.id)
+            } else {
+                self.selected.contains(&c.id)
+            }
+        });
+        let mut start = false;
+        let mut stop = false;
+        for c in targets {
+            start |= matches!(c.state.as_str(), "exited" | "created" | "paused");
+            stop |= matches!(c.state.as_str(), "running" | "paused" | "restarting");
+        }
+        view.set_can_start(start);
+        view.set_can_stop(stop);
+        view.set_can_restart(start || stop);
+    }
+
     pub fn render(&mut self, ui: &AppWindow) {
         let view = ui.global::<View>();
         let (page, filter, sort) = (view.get_page(), view.get_filter(), view.get_sort_column());
@@ -253,11 +300,7 @@ impl Data {
                 .filter(|c| c.state == "running")
                 .count();
             view.set_summary(
-                format!(
-                    "{running} running   ·   {} containers",
-                    self.containers.len()
-                )
-                .into(),
+                format!("{} containers ({running} running)", self.containers.len()).into(),
             );
         }
         let total = match page {
@@ -299,7 +342,7 @@ impl Data {
                 ) {
                     continue;
                 }
-                let group = view.get_grouped() && !c.project.is_empty();
+                let group = view.get_grouped();
                 if group {
                     self.groups
                         .entry(format!("project:{}", c.project))
@@ -308,10 +351,28 @@ impl Data {
                 }
                 let stats = self.stats.get(&c.id);
                 let port = c.ports.iter().find(|p| p.protocol == "tcp");
-                let port_label = port
-                    .or_else(|| c.ports.first())
-                    .map(|p| format!("{}:{}", p.public, p.private))
-                    .unwrap_or_else(|| "—".into());
+                let mut published = Vec::new();
+                for p in c
+                    .ports
+                    .iter()
+                    .filter(|p| p.protocol == "tcp")
+                    .chain(c.ports.iter().filter(|p| p.protocol != "tcp"))
+                {
+                    let suffix = if p.protocol == "tcp" {
+                        String::new()
+                    } else {
+                        format!("/{}", p.protocol)
+                    };
+                    let map = format!("{}:{}{suffix}", p.public, p.private);
+                    if !published.contains(&map) {
+                        published.push(map);
+                    }
+                }
+                let port_label = if published.is_empty() {
+                    "—".to_owned()
+                } else {
+                    published.join(", ")
+                };
                 let cpu = stats.map_or(0., |s| s.cpu);
                 let ram = stats.map_or(0, |s| s.memory);
                 add(
@@ -319,12 +380,12 @@ impl Data {
                         key: c.id.as_str().into(),
                         name: c.name.as_str().into(),
                         subtitle: short(&c.id).into(),
-                        status: if c.health == "unhealthy" {
-                            "Unhealthy".into()
+                        status: if running && !c.health.is_empty() {
+                            title(&c.health).into()
                         } else {
                             title(&c.state).into()
                         },
-                        tone: if c.health == "unhealthy" {
+                        tone: if running && c.health == "unhealthy" {
                             3
                         } else if running {
                             1
@@ -335,14 +396,16 @@ impl Data {
                         },
                         info: c.image.as_str().into(),
                         extra: port_label.into(),
-                        link: port.is_some() && running,
+                        link: port.is_some()
+                            && running
+                            && self.engine.endpoint.starts_with("unix:///"),
                         hint: ports.into(),
                         value: stats
-                            .map(|_| format!("{cpu:.2}%"))
+                            .map(|_| format!("{cpu:.1}%"))
                             .unwrap_or_else(|| "—".into())
                             .into(),
                         last: stats
-                            .map(|_| bytes(ram))
+                            .map(|_| compact_memory(ram))
                             .unwrap_or_else(|| "—".into())
                             .into(),
                         running,
@@ -400,7 +463,7 @@ impl Data {
                 let used = v.links > 0;
                 if (filter == 1 && !used)
                     || (filter == 2 && used)
-                    || !matches(&query, &[&v.name, &v.project, &v.driver])
+                    || !matches(&query, &[&v.name, &v.project, &v.driver, &v.mounted_by])
                 {
                     continue;
                 }
@@ -413,7 +476,15 @@ impl Data {
                         tone: if used { 1 } else { 0 },
                         info: v.driver.as_str().into(),
                         extra: v.size.map(bytes).unwrap_or_else(|| "—".into()).into(),
-                        value: v.links.to_string().into(),
+                        value: if v.mounted_by.is_empty() {
+                            if used {
+                                format!("{} linked", v.links).into()
+                            } else {
+                                "—".into()
+                            }
+                        } else {
+                            v.mounted_by.as_str().into()
+                        },
                         last: age(&v.created).into(),
                         ..Default::default()
                     },
@@ -446,10 +517,10 @@ impl Data {
                         info: b.ref_id.split('/').next().unwrap_or("").into(),
                         extra: elapsed(duration(b)).into(),
                         value: format!("{}/{}", b.cached_steps, b.total_steps).into(),
-                        last: age(&b.created).into(),
+                        last: age(&b.completed).into(),
                         ..Default::default()
                     },
-                    numeric(sort, duration(b) as u64, b.cached_steps, &b.created),
+                    numeric(sort, duration(b) as u64, b.cached_steps, &b.completed),
                 );
             }
         }
@@ -460,6 +531,8 @@ impl Data {
                     0 => a.name.to_lowercase().cmp(&b.name.to_lowercase()),
                     1 => a.status.cmp(&b.status),
                     2 => a.info.cmp(&b.info),
+                    6 => a.subtitle.cmp(&b.subtitle),
+                    4 if page == 3 => a.value.cmp(&b.value),
                     _ => order[a.key.as_str()].total_cmp(&order[b.key.as_str()]),
                 };
                 if desc { ordering.reverse() } else { ordering }
@@ -468,6 +541,9 @@ impl Data {
         self.visible = rows.iter().map(|r| r.key.to_string()).collect();
         let visible: HashSet<_> = self.visible.iter().collect();
         self.selected.retain(|id| visible.contains(id));
+        if page == 0 {
+            self.update_commands(&view);
+        }
         view.set_selected(self.selected.len() as i32);
         view.set_all_selected(
             !self.selected.is_empty() && self.visible.len() == self.selected.len(),
@@ -512,7 +588,12 @@ impl Data {
                     .sum::<u64>();
                 grouped.push(Item {
                     key: group.as_str().into(),
-                    name: group.trim_start_matches("project:").into(),
+                    name: if group.as_str() == "project:" {
+                        "standalone".into()
+                    } else {
+                        group.trim_start_matches("project:").into()
+                    },
+                    subtitle: format!("({})", children.len()).into(),
                     group: true,
                     selected: children.iter().all(|r| r.selected),
                     running,
@@ -521,7 +602,7 @@ impl Data {
                     status: format!("{count}/{} up", children.len()).into(),
                     tone: if running { 1 } else { 0 },
                     info: "Compose".into(),
-                    value: format!("{cpu:.2}%").into(),
+                    value: format!("{cpu:.1}%").into(),
                     last: bytes(mem).into(),
                     ..Default::default()
                 });

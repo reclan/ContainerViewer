@@ -4,6 +4,10 @@
 pub struct Info {
     pub version: String,
     pub context: String,
+    pub endpoint: String,
+    pub storage_root: String,
+    pub driver: String,
+    pub cgroup_version: String,
     pub name: String,
     pub os: String,
     pub arch: String,
@@ -13,6 +17,7 @@ pub struct Info {
     pub paused: usize,
     pub stopped: usize,
     pub images: usize,
+    pub volume_count: Option<usize>,
 }
 
 #[derive(Debug, Clone, Default)]
@@ -98,6 +103,7 @@ pub struct Volume {
     pub created: String,
     pub size: Option<u64>,
     pub links: usize,
+    pub mounted_by: String,
     pub scope: String,
     pub project: String,
 }
