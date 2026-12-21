@@ -419,6 +419,31 @@ pub fn builds() -> Result<Vec<Build>> {
         .collect())
 }
 
+// Buildx lists builder/node/id but history rm addresses a record by its last
+// component. Resolve against the entire inventory, even when the UI is filtered.
+pub fn removable_builds(builds: &[Build]) -> HashMap<&str, &Build> {
+    let mut by_id = HashMap::new();
+    for build in builds {
+        let id = build.ref_id.rsplit('/').next().unwrap_or_default();
+        by_id
+            .entry(id)
+            .and_modify(|entry| *entry = None)
+            .or_insert(Some(build));
+    }
+    by_id
+        .into_values()
+        .flatten()
+        .filter(|build| {
+            build_id(&build.ref_id).is_ok()
+                && matches!(
+                    build.status.to_ascii_lowercase().as_str(),
+                    "completed" | "succeeded" | "failed" | "error" | "canceled" | "cancelled"
+                )
+        })
+        .map(|build| (build.ref_id.as_str(), build))
+        .collect()
+}
+
 pub fn build_logs(ref_id: &str) -> Result<String> {
     let output = run(
         &[
