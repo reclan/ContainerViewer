@@ -1,0 +1,69 @@
+export struct Item {
+    key: string, name: string, subtitle: string, status: string, tone: int,
+    info: string, extra: string, value: string, last: string,
+    group: bool, child: bool, expanded: bool, selected: bool,
+    running: bool, paused: bool, link: bool, hint: string
+}
+
+export struct Metric { title: string, value: string, detail: string, graph: image }
+
+export global View {
+    in-out property <int> page;
+    in-out property <int> online: -1;
+    in-out property <string> engine;
+    in-out property <string> context: "default";
+    in-out property <string> last-sync;
+    in-out property <string> error;
+    in-out property <bool> loading;
+    in-out property <bool> grouped: true;
+    in-out property <int> interval: 5;
+    in-out property <bool> compact;
+    in-out property <bool> maximized;
+    in-out property <[string]> pages: ["Containers","Images","Logs","Volumes","Builds","Disk Usage"];
+    in-out property <[Item]> rows;
+    in-out property <[Metric]> metrics;
+    in-out property <[Metric]> charts;
+    in-out property <[string]> headings;
+    in-out property <[string]> filters;
+    in-out property <int> filter;
+    in-out property <int> sort-column: -1;
+    in-out property <bool> desc;
+    in-out property <string> query;
+    in-out property <int> count;
+    in-out property <int> selected;
+    in-out property <bool> all-selected;
+    in-out property <string> summary;
+    in-out property <string> detail;
+    in-out property <string> detail-id;
+    in-out property <string> detail-key;
+    in-out property <[string]> tabs;
+    in-out property <string> tab;
+    in-out property <string> body;
+    in-out property <string> folder;
+    in-out property <[Item]> files;
+    in-out property <string> notice;
+    in-out property <bool> fail;
+    in-out property <bool> busy;
+    in-out property <string> dialog;
+    in-out property <string> prompt;
+    in-out property <string> target;
+    in-out property <string> confirm;
+    in-out property <string> reason;
+    in-out property <string> input;
+    in-out property <string> name;
+    in-out property <string> ports;
+    in-out property <string> env;
+    in-out property <string> mounts;
+    in-out property <string> command;
+    in-out property <[string]> choices;
+    callback navigate(int);
+    callback action(string, string);
+    callback sort(int);
+    callback update();
+    callback refresh();
+    in-out property <int> focus-serial;
+    public function focus-search() { self.focus-serial += 1; }
+    callback submit();
+    callback persist();
+    callback show-tab(string);
+}
