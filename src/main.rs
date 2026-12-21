@@ -6,6 +6,7 @@ mod details;
 mod disk;
 mod logs;
 mod operations;
+mod renderer;
 mod resources;
 mod stats;
 mod telemetry;
@@ -416,6 +417,7 @@ fn navigate(ui: &AppWindow, state: &State, page: i32) {
 }
 
 fn main() -> anyhow::Result<()> {
+    renderer::select()?;
     let ui = AppWindow::new()?;
     // Match the desktop file so compositors can identify the app and its icon.
     slint::set_xdg_app_id("container-viewer")?;
