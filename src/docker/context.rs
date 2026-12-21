@@ -235,8 +235,7 @@ impl Target {
         };
         // Remote URIs can include usernames, credentials or query parameters.
         host.as_deref()
-            .and_then(socket_uri)
-            .map(str::to_owned)
+            .map(endpoint_label)
             .unwrap_or_else(|| format!("Context {context}"))
     }
 }
@@ -412,13 +411,13 @@ mod tests {
             Target::resolve(Some("remote".into()), Some(local.into()), || panic!()).unwrap();
         assert_eq!(
             named.display_endpoint("remote", || Some(remote.to_owned())),
-            "Context remote"
+            "ssh://example.com"
         );
         let default =
             Target::resolve(Some("default".into()), Some(remote.into()), || panic!()).unwrap();
         assert_eq!(
             default.display_endpoint("default", || panic!()),
-            "Context default"
+            "ssh://example.com"
         );
         let missing = Target::resolve(Some("work".into()), None, || panic!()).unwrap();
         assert_eq!(missing.display_endpoint("work", || None), "Context work");

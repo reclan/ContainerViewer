@@ -6,6 +6,7 @@ use anyhow::Result;
 use serde_json::Value;
 use std::{
     collections::{BTreeSet, HashMap},
+    path::Path,
     sync::Mutex,
     time::{Duration, Instant},
 };
@@ -127,6 +128,7 @@ fn image_items(records: &[Value]) -> Vec<DiskItem> {
         if let Some(&i) = index.get(row.s("ID")) {
             items[i].name.push_str(", ");
             items[i].name.push_str(&name);
+            items[i].active |= row.count("Containers") > 0;
             continue;
         }
         index.insert(row.s("ID"), items.len());
@@ -144,6 +146,19 @@ fn image_items(records: &[Value]) -> Vec<DiskItem> {
     items
 }
 
+fn protected_container(row: &Value) -> bool {
+    match row.s("State") {
+        "created" | "exited" | "dead" => false,
+        // Older clients may omit the machine-readable state. Only classify
+        // explicitly stopped statuses as removable when that happens.
+        "" => !matches!(
+            row.s("Status").split_whitespace().next(),
+            Some("Created" | "Exited" | "Dead")
+        ),
+        _ => true,
+    }
+}
+
 pub(super) fn categories(summary: &[Value], data: &Value) -> Vec<DiskCategory> {
     let mut result = Vec::new();
     for row in summary {
@@ -157,7 +172,7 @@ pub(super) fn categories(summary: &[Value], data: &Value) -> Vec<DiskCategory> {
                         id: item.text("ID"),
                         name: item.text("Names"),
                         size: bytes(item.s("Size")),
-                        active: matches!(item.s("State"), "running" | "restarting" | "paused"),
+                        active: protected_container(item),
                         created: iso(item.s("CreatedAt")),
                         ..Default::default()
                     })
@@ -210,9 +225,55 @@ pub(super) fn categories(summary: &[Value], data: &Value) -> Vec<DiskCategory> {
     result
 }
 
-pub fn disk_size() -> Result<u64> {
+pub fn disk_reclaimable() -> Result<u64> {
     let summary = rows(&["system", "df", "--format", JSON], 120)?;
-    Ok(summary.iter().map(|row| bytes(row.s("Size"))).sum())
+    // Use the same categories as the panel. The dangling-only option is a
+    // subset of the images figure and must not be added to it.
+    Ok(categories(&summary, &Value::Null)
+        .iter()
+        .map(|category| category.reclaimable)
+        .sum())
+}
+
+// Mountpoints belong to the selected engine, which can be remote. Never
+// probe this machine's filesystem or assume a path below DockerRootDir.
+fn volume_parent(mount: &Value, name: &str) -> Option<String> {
+    let mount = Path::new(mount.as_str()?);
+    let volume = mount.parent()?;
+    let parent = volume.parent()?;
+    (mount.is_absolute()
+        && mount.file_name()? == "_data"
+        && volume.file_name()? == name
+        && parent.parent().is_some())
+    .then(|| parent.to_string_lossy().into_owned())
+}
+
+impl DiskCategory {
+    /// Best-effort location hint. Bound the optional lookup to one small
+    /// batch of mountpoints. A missing or mixed directory has no single path.
+    pub fn volume_directory(&self) -> Option<String> {
+        if self.kind != "volumes"
+            || self.total != self.items.len()
+            || !(1..=64).contains(&self.total)
+        {
+            return None;
+        }
+        let mut args = vec!["volume", "inspect", "--"];
+        args.extend(self.items.iter().map(|item| item.id.as_str()));
+        let inspected = json(&args, 5).ok()?;
+        let mounts = inspected.as_array()?;
+        if mounts.len() != self.items.len() {
+            return None;
+        }
+        let root = volume_parent(&mounts[0]["Mountpoint"], &self.items[0].id)?;
+        for (mount, item) in mounts.iter().zip(&self.items) {
+            if mount.s("Name") != item.id || volume_parent(&mount["Mountpoint"], &item.id)? != root
+            {
+                return None;
+            }
+        }
+        Some(root)
+    }
 }
 
 pub fn disk() -> Result<Vec<DiskCategory>> {
@@ -224,8 +285,53 @@ pub fn disk() -> Result<Vec<DiskCategory>> {
 
 #[cfg(test)]
 mod tests {
-    use super::mount_owners;
+    use super::{categories, mount_owners, protected_container, volume_parent};
     use crate::docker::{Container, Mount};
+    use serde_json::{Value, json};
+
+    #[test]
+    fn reclaimable_totals_include_only_supported_cleanup_categories() {
+        let groups = categories(
+            &[
+                json!({"Type":"Images","Size":"10GB","Reclaimable":"2.2GB (22%)"}),
+                json!({"Type":"Local Volumes","Size":"500MB","Reclaimable":"125MB (25%)"}),
+                json!({"Type":"Other","Size":"10GB","Reclaimable":"7GB (70%)"}),
+            ],
+            &Value::Null,
+        );
+        assert_eq!(
+            groups.iter().map(|g| g.reclaimable).sum::<u64>(),
+            2_325_000_000
+        );
+    }
+
+    #[test]
+    fn volume_directories_require_reported_matching_mountpoints() {
+        assert_eq!(
+            volume_parent(&json!("/mnt/engine/vols/cache/_data"), "cache").as_deref(),
+            Some("/mnt/engine/vols")
+        );
+        assert_eq!(
+            volume_parent(&json!("/mnt/driver/other/_data"), "cache"),
+            None
+        );
+        assert_eq!(volume_parent(&json!("/mnt/bind/cache"), "cache"), None);
+        assert_eq!(volume_parent(&json!("volumes/cache/_data"), "cache"), None);
+    }
+
+    #[test]
+    fn active_and_unknown_container_states_are_protected() {
+        for state in ["running", "paused", "restarting", "removing", "unknown"] {
+            assert!(protected_container(&json!({"State":state})));
+        }
+        assert!(protected_container(
+            &json!({"Status":"Up 3 hours (Paused)"})
+        ));
+        assert!(!protected_container(
+            &json!({"Status":"Exited (0) 2 hours ago"})
+        ));
+        assert!(!protected_container(&json!({"State":"created"})));
+    }
 
     #[test]
     fn owners_include_stopped_containers_and_deduplicate_repeated_mounts() {

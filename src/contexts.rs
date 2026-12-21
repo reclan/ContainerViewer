@@ -38,6 +38,12 @@ pub fn list(ui: &AppWindow) {
                         crate::ContextItem {
                             label: label.into(),
                             name: name.into(),
+                            kind: match endpoint.split_once("://").map(|s| s.0) {
+                                Some("unix") => "(local)",
+                                Some("ssh" | "tcp") => "(remote)",
+                                _ => "",
+                            }
+                            .into(),
                             endpoint: endpoint.into(),
                         }
                     })
@@ -111,6 +117,8 @@ fn reset(ui: &AppWindow, app: &State, info: docker::Info) {
     disk.set_query("".into());
     disk.set_error("".into());
     disk.set_message("".into());
+    disk.set_badge("".into());
+    disk.set_volume_directory("".into());
     disk.set_reclaimable("".into());
     disk.set_percent("".into());
     disk.set_total("".into());
@@ -133,7 +141,7 @@ fn reset(ui: &AppWindow, app: &State, info: docker::Info) {
     v.set_selected(0);
     v.set_all_selected(false);
     v.set_build_count("".into());
-    v.set_disk_total("".into());
+    v.set_disk_badge("".into());
     v.set_summary("".into());
     v.set_last_sync("".into());
     host_usage(&v, None);

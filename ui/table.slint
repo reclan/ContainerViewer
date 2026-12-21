@@ -1,7 +1,7 @@
 import { ListView, Spinner } from "std-widgets.slint";
 import { Theme } from "theme.slint";
 import { View, Item } from "state.slint";
-import { Button, Label, Glyph, Check } from "controls.slint";
+import { Button, Label, Glyph } from "controls.slint";
 
 component Tool inherits Button {
     height: 22px; width: 22px; inset: 4px; size: 14px; flat: true;
@@ -14,11 +14,11 @@ component Actions inherits HorizontalLayout { cross-axis-alignment: center;
     if View.page == 0: Tool {
         icon: root.entry.running ? @image-url("icons/square.svg") : @image-url("icons/play.svg");
         tip: root.entry.running ? "Stop" : root.entry.paused ? "Resume" : "Start";
-        ink: root.entry.running ? Theme.muted : Theme.green;
+        size: 12px;
         clicked => { View.action(root.entry.running ? "stop" : root.entry.paused ? "unpause" : "start", root.entry.key); }
     }
     if View.page == 0: Tool {
-        icon: @image-url("icons/rotate-cw.svg"); tip: "Restart"; clicked => { View.action("restart", root.entry.key); }
+        icon: @image-url("icons/rotate-cw.svg"); tip: "Restart"; size: 12px; clicked => { View.action("restart", root.entry.key); }
     }
 
     if View.page == 1: Tool {
@@ -36,22 +36,23 @@ component Actions inherits HorizontalLayout { cross-axis-alignment: center;
         icon: @image-url("icons/download.svg"); tip: "Export volume"; clicked => { View.action("export",root.entry.key); }
     }
     if View.page != 0: Tool {
-        icon: View.page == 0 || View.page == 4 ? @image-url("icons/scroll-text.svg") : @image-url("icons/code-xml.svg");
-        tip: View.page == 0 || View.page == 4 ? "View logs" : "Inspect";
-        clicked => { View.action(View.page == 0 || View.page == 4 ? "Logs" : "Inspect", root.entry.key); }
+        icon: View.page == 4 ? @image-url("icons/scroll-text.svg") : @image-url("icons/code-xml.svg");
+        tip: View.page == 4 ? "View logs" : "Inspect";
+        clicked => { View.action(View.page == 4 ? "Logs" : "Inspect", root.entry.key); }
     }
     if View.page != 0: Tool {
         icon: @image-url("icons/trash-2.svg"); tip: "Delete"; danger: true;
-        enabled: !View.busy && !View.loading && View.error == "" && !(View.page == 0 && (root.entry.running || root.entry.paused));
+        enabled: !View.busy && !View.loading && View.error == "";
         clicked => { View.action("delete", root.entry.key); }
     }
 }
 
 component Head inherits Rectangle {
     in property <int> column-index;
+    in property <bool> right-align;
     private property <bool> active: View.sort-column == column-index;
     HorizontalLayout {
-        cross-axis-alignment: center; spacing: 3px;
+        cross-axis-alignment: center; spacing: 3px; alignment: root.right-align ? end : start;
         Label {
             text: View.headings[root.column-index]; color: area.has-hover || root.active ? Theme.accent : Theme.muted;
             font-size: 10.5px; font-weight: 600; horizontal-stretch: 0;
@@ -60,7 +61,6 @@ component Head inherits Rectangle {
             source: View.desc ? @image-url("icons/arrow-down.svg") : @image-url("icons/arrow-up.svg");
             size: 11px; colorize: Theme.accent;
         }
-        Rectangle { horizontal-stretch: 1; }
     }
     area := TouchArea { mouse-cursor: pointer; clicked => { View.sort(root.column-index); } }
 }
@@ -69,8 +69,8 @@ component Marker inherits Rectangle {
     in property <Item> item;
     in property <bool> header;
     private property <bool> checked: header ? View.all-selected : item.selected;
-    private property <bool> box: hit.has-hover || checked || View.selected > 0;
-    width: 17px;
+    private property <bool> box: View.page != 0 || hit.has-hover || checked || View.selected > 0;
+    width: 17px; height: 22px;
     accessible-role: checkbox; accessible-checked: checked;
     accessible-label: header ? "Select all" : "Select " + item.name;
     accessible-action-default => { View.action("select", root.header ? "" : root.item.key); }
@@ -91,39 +91,70 @@ component Marker inherits Rectangle {
 }
 
 component Cell inherits Rectangle {
+    height: 24px;
     in property <Item> item;
     in property <bool> header;
     in property <int> column-index;
     private property <bool> pair: View.page == 0 && column-index == 4;
     private property <bool> marker: !header && ((View.page == 0 && column-index == 0) || (View.page == 4 && column-index == 1));
-    private property <bool> linked: column-index == 3 && item.link;
+    private property <bool> ports: View.page == 0 && column-index == 3 && item.ports.length > 0;
     private property <string> value: column-index == 0 ? item.name : column-index == 1 ? item.status : column-index == 2 ? item.info :
         column-index == 3 ? item.extra : column-index == 4 ? (pair && item.value != "—" ? item.value + " · " + item.last : item.value) :
         column-index == 5 ? item.last : item.subtitle;
-    private property <bool> mono: column-index == 6 || column-index == 2 || column-index == 3 || column-index == 4 || (column-index == 0 && View.page != 0);
+    private property <bool> mono: column-index == 6 || (column-index == 0 && View.page != 0) ||
+        (column-index == 2 && View.page != 3) || ((column-index == 3 || column-index == 4) && View.page != 4);
+    private property <bool> right-align: (View.page == 1 && (column-index == 3 || column-index == 1)) ||
+        (View.page == 3 && column-index == 3) || (View.page == 4 && column-index == 5);
+    private property <color> ink:
+        column-index == 6 || (View.page == 4 && column-index == 5) ? Theme.dim :
+        (View.page == 0 && (column-index == 2 || column-index == 3)) || (View.page == 3 && column-index == 4) ? Theme.muted : Theme.text;
+    private property <bool> show-hint: item.hint != "" && ((View.page == 0 && column-index == 3) || (View.page == 4 && column-index == 4));
     if root.header: Rectangle { x: parent.width - 1px; width: 1px; background: Theme.subtle; }
     if root.header: HorizontalLayout {
-        padding-left: 8px; padding-right: 5px; cross-axis-alignment: center;
-        Head { column-index: root.column-index; max-width: root.pair ? 34px : root.width; }
-        if root.pair: Label { text: "/"; width: 12px; font-size: 10.5px; color: Theme.muted; }
+        padding-left: 8px; padding-right: 8px; cross-axis-alignment: center;
+        Head { column-index: root.column-index; right-align: root.right-align; max-width: root.pair ? (View.sort-column == 4 ? 39px : 25px) : root.width; }
+        if root.pair: Label { text: "/"; width: 9px; font-size: 10.5px; color: Theme.muted; }
         if root.pair: Head { column-index: 5; }
     }
     if !root.header: HorizontalLayout {
-        padding-left: root.marker ? 4px : 8px; padding-right: 6px; spacing: 2px; cross-axis-alignment: center;
-        if root.marker: Marker { item: root.item; }
+        padding-left: root.marker && View.page == 0 ? 4px : 8px; padding-right: 8px; spacing: 2px; cross-axis-alignment: center;
+        if root.marker && View.page == 0: Marker { item: root.item; }
+        if root.marker && View.page == 4: Rectangle {
+            width: 11px;
+            Rectangle {
+                x: 0; width: 7px; height: 7px; border-radius: 4px;
+                background: root.item.tone == 1 ? #10b981 : root.item.tone == 2 ? #f59e0b : #ef4444;
+            }
+        }
         Label {
             text: root.value; font-family: root.mono ? Theme.mono : "Inter";
-            font-size: root.mono ? 11px : 12px;
-            color: root.linked && link-hit.has-hover ? Theme.accent : root.column-index == 6 ? Theme.dim :
-                root.column-index == 2 || (root.column-index == 3 && View.page == 0) ? Theme.muted : Theme.text;
-            font-weight: root.column-index == 0 ? 500 : 400;
-            Tooltip { text: @markdown("\{root.column-index == 0 ? root.item.name + "  \n" + root.item.key : root.column-index == 3 && root.item.hint != "" ? root.item.hint : root.value}"); }
+            font-size: root.mono && View.page == 0 ? 11px : 12px;
+            horizontal-alignment: root.right-align ? right : left;
+            color: root.ink;
+            font-weight: root.column-index == 0 && (View.page == 0 || View.page == 3) ? 500 : 400;
+            Tooltip { text: @markdown("\{root.column-index == 0 ? root.item.name + "  \n" + root.item.key : root.show-hint ? root.item.hint : root.value}"); }
         }
     }
-    link-hit := TouchArea {
-        enabled: root.linked && !root.header;
-        mouse-cursor: pointer; clicked => { View.action("port", root.item.key); }
+    // Match each hit target to its part of the monospaced string, including at fractional scale.
+    if !root.header && root.ports: Rectangle {
+        x: 8px; width: parent.width - 16px; height: 24px;
+        measure := Text { visible: false; text: "0123456789"; font-size: 11px; font-family: Theme.mono; }
+        for port in root.item.ports: TouchArea {
+            x: port.offset * measure.preferred-width / 10;
+            width: min(port.length * measure.preferred-width / 10, max(0px, parent.width - self.x));
+            height: 24px; mouse-cursor: pointer;
+            clicked => { View.action("port", root.item.key + " " + port.binding); }
+            if self.has-hover: Rectangle { height: 1px; y: 20px; background: Theme.accent; }
+            Tooltip { text: @markdown("\{port.binding}"); }
+        }
     }
+}
+
+component SelectionTools inherits HorizontalLayout {
+    spacing: 2px; cross-axis-alignment: center;
+    Tool { icon: @image-url("icons/trash-2.svg"); tip: "Delete \{View.selected} selected…"; danger: true;
+        enabled: !View.busy && !View.loading && View.error == ""; clicked => { View.action("delete",""); } }
+    Tool { icon: @image-url("icons/x.svg"); tip: "Deselect"; clicked => { View.action("clear",""); } }
 }
 
 component Row inherits Rectangle {
@@ -132,14 +163,23 @@ component Row inherits Rectangle {
     in property <bool> alternate;
     private property <bool> containers: View.page == 0;
     private property <bool> active: !header && View.detail-key == item.key;
-    private property <length> actions-width: containers || View.page == 4 ? 64px : 103px;
-    private property <length> columns: self.width - actions-width - (containers ? 0px : 24px);
+    private property <length> actions-width: containers ? max(64px, self.width * 0.07) : View.page == 4 ? 80px : 122px;
+    // Keep short tables compact. Reserve space for actions even when the buttons are hidden.
+    private property <length> name-width: View.name-length * 7.2px + 18px;
+    private property <length> preferred: View.page == 1 ? max(856px, name-width / 0.38) :
+        View.page == 3 ? max(600px, name-width / 0.28) : max(662px, name-width / 0.36);
+    private property <length> columns: containers ? self.width - actions-width : min(preferred, self.width - actions-width);
+    private property <length> table-width: containers ? self.width : columns;
+    private property <bool> reveal: active || area.has-hover || tools.has-hover || View.selected > 0;
     height: header ? 26px : item.group ? 24px : 28px;
-    background: header || item.group ? Theme.header : item.selected || active ? Theme.tint :
-        area.has-hover ? Theme.hover : alternate ? Theme.alt : Theme.panel;
+    Rectangle {
+        x: 0; width: root.table-width;
+        background: root.header || root.item.group ? Theme.header : root.item.selected || root.active ? Theme.tint :
+            area.has-hover || tools.has-hover ? Theme.hover : root.alternate ? Theme.alt : Theme.panel;
+    }
     area := TouchArea {
-        enabled: !root.header;
-        clicked => { View.action(root.item.group ? "expand" : "open", root.item.key); }
+        x: 0; width: root.table-width;
+        clicked => { if !root.header { View.action(root.item.group ? "expand" : "open", root.item.key); } }
     }
     if root.item.group: HorizontalLayout {
         x: 0; y: 0; width: 100%; height: 100%;
@@ -150,15 +190,9 @@ component Row inherits Rectangle {
         Marker { item: root.item; }
     }
     if !root.item.group: HorizontalLayout {
-        x: 0; y: 0; width: 100%; height: 100%; cross-axis-alignment: center;
-        if !root.containers: Rectangle {
-            width: 24px;
-            Check { checked: root.header ? View.all-selected : root.item.selected;
-                clicked => { View.action("select", root.header ? "" : root.item.key); }
-            }
-        }
+        x: 0; y: 0; width: root.columns; height: 100%; cross-axis-alignment: center;
         if root.containers: HorizontalLayout {
-            Cell { header: root.header; item: root.item; column-index: 0; width: root.columns * 0.216; }
+            Cell { header: root.header; item: root.item; column-index: 0; width: root.columns * 0.22; }
             Cell { header: root.header; item: root.item; column-index: 2; horizontal-stretch: 1; min-width: 0px; }
             Cell { header: root.header; item: root.item; column-index: 1; width: max(81px, root.columns * 0.10); }
             Cell { header: root.header; item: root.item; column-index: 3; width: max(102px, root.columns * 0.15); }
@@ -166,31 +200,40 @@ component Row inherits Rectangle {
         }
         if View.page == 1: HorizontalLayout {
             Cell { header: root.header; item: root.item; column-index: 0; horizontal-stretch: 1; min-width: 0px; }
-            Cell { header: root.header; item: root.item; column-index: 2; width: root.columns * 0.19; }
-            Cell { header: root.header; item: root.item; column-index: 6; width: max(103px, root.columns * 0.15); }
-            Cell { header: root.header; item: root.item; column-index: 5; width: max(80px, root.columns * 0.10); }
-            Cell { header: root.header; item: root.item; column-index: 3; width: max(75px, root.columns * 0.10); }
-            Cell { header: root.header; item: root.item; column-index: 1; width: max(76px, root.columns * 0.10); }
+            Cell { header: root.header; item: root.item; column-index: 2; width: root.columns * 0.18; }
+            Cell { header: root.header; item: root.item; column-index: 6; width: max(105px, root.columns * 0.16); }
+            Cell { header: root.header; item: root.item; column-index: 5; width: root.columns * 0.08; }
+            Cell { header: root.header; item: root.item; column-index: 3; width: max(74px, root.columns * 0.10); }
+            Cell { header: root.header; item: root.item; column-index: 1; width: max(74px, root.columns * 0.10); }
         }
         if View.page == 3: HorizontalLayout {
             Cell { header: root.header; item: root.item; column-index: 0; horizontal-stretch: 1; min-width: 0px; }
-            Cell { header: root.header; item: root.item; column-index: 2; width: root.columns * 0.13; }
-            Cell { header: root.header; item: root.item; column-index: 4; width: root.columns * 0.29; }
-            Cell { header: root.header; item: root.item; column-index: 5; width: root.columns * 0.15; }
-            Cell { header: root.header; item: root.item; column-index: 3; width: root.columns * 0.13; }
+            Cell { header: root.header; item: root.item; column-index: 2; width: root.columns * 0.12; }
+            Cell { header: root.header; item: root.item; column-index: 4; width: root.columns * 0.26; }
+            Cell { header: root.header; item: root.item; column-index: 5; width: root.columns * 0.18; }
+            Cell { header: root.header; item: root.item; column-index: 3; width: root.columns * 0.16; }
         }
         if View.page == 4: HorizontalLayout {
-            Cell { header: root.header; item: root.item; column-index: 6; width: max(104px, root.columns * 0.15); }
+            Cell { header: root.header; item: root.item; column-index: 6; width: root.columns * 0.14; }
             Cell { header: root.header; item: root.item; column-index: 0; horizontal-stretch: 1; min-width: 0px; }
-            Cell { header: root.header; item: root.item; column-index: 1; width: max(104px, root.columns * 0.14); }
+            Cell { header: root.header; item: root.item; column-index: 1; width: max(103px, root.columns * 0.15); }
             Cell { header: root.header; item: root.item; column-index: 3; width: root.columns * 0.12; }
-            Cell { header: root.header; item: root.item; column-index: 4; width: root.columns * 0.10; }
-            Cell { header: root.header; item: root.item; column-index: 5; width: root.columns * 0.13; }
+            Cell { header: root.header; item: root.item; column-index: 4; width: root.columns * 0.11; }
+            Cell { header: root.header; item: root.item; column-index: 5; width: max(85px, root.columns * 0.12); }
         }
-        Rectangle {
-            width: root.actions-width;
-            if root.header && root.containers: Marker { header: true; }
-            if !root.header: Actions { entry: root.item; padding-right: 8px; }
+    }
+    tools := TouchArea {
+        x: root.columns; width: root.actions-width; enabled: !root.item.group;
+        if root.header && root.containers: Marker { header: true; }
+        if !root.header && root.containers && !root.item.group: Rectangle {
+            opacity: root.reveal ? 1 : 0.72;
+            Actions { entry: root.item; padding-right: 8px; }
+        }
+        if !root.containers && root.reveal: HorizontalLayout {
+            padding-left: 6px; padding-right: 4px; spacing: 2px; alignment: start; cross-axis-alignment: center;
+            Marker { header: root.header; item: root.item; }
+            if !root.header: Actions { entry: root.item; }
+            if root.header && View.selected > 0: SelectionTools {}
         }
     }
     if !root.header && root.containers && !root.item.group: ContextMenuArea {
@@ -207,16 +250,29 @@ component Row inherits Rectangle {
             MenuItem { title: "Delete…"; enabled: !root.item.running && !root.item.paused && !View.busy && !View.loading && View.error == ""; activated => { View.action("delete",root.item.key); } }
         }
     }
-    if !root.header && (!root.containers || root.item.group): ContextMenuArea {
+    if !root.header && !root.containers: ContextMenuArea {
+        x: 0; width: root.columns;
         Menu {
-            MenuItem { title: root.item.group ? "Toggle group" : "Open details"; activated => { View.action(root.item.group ? "expand" : "open",root.item.key); } }
+            MenuItem { title: View.page == 4 ? "View logs" : "Inspect"; activated => { View.action(View.page == 4 ? "Logs" : "Inspect",root.item.key); } }
+            if View.page != 4: MenuItem { title: View.page == 1 ? "Run image…" : "Clone volume…"; enabled: !View.busy; activated => { View.action(View.page == 1 ? "run" : "clone",root.item.key); } }
+            if View.page != 4: MenuItem { title: View.page == 1 ? "Tag image…" : "Export volume…"; enabled: !View.busy; activated => { View.action(View.page == 1 ? "tag" : "export",root.item.key); } }
+            MenuSeparator {}
+            MenuItem { title: "Copy name"; activated => { View.action("copy",root.item.name); } }
+            MenuItem { title: "Copy identifier"; activated => { View.action("copy",root.item.key); } }
+            MenuItem { title: root.item.selected ? "Deselect" : "Select"; activated => { View.action("select",root.item.key); } }
+            MenuItem { title: "Delete…"; enabled: !View.busy && !View.loading && View.error == ""; activated => { View.action("delete", root.item.key); } }
+        }
+    }
+    if !root.header && root.item.group: ContextMenuArea {
+        Menu {
+            MenuItem { title: "Toggle group"; activated => { View.action("expand",root.item.key); } }
             MenuItem { title: "Copy name"; activated => { View.action("copy",root.item.name); } }
             MenuItem { title: "Copy identifier"; activated => { View.action("copy",root.item.key); } }
             MenuSeparator {}
             MenuItem { title: "Select"; activated => { View.action("select",root.item.key); } }
         }
     }
-    Rectangle { y: parent.height - 1px; height: 1px; background: root.header || root.item.group ? Theme.line : Theme.subtle; }
+    Rectangle { y: parent.height - 1px; height: 1px; x: 0; width: root.table-width; background: root.header || root.item.group ? Theme.line : Theme.subtle; }
 }
 
 component FilterTab inherits Rectangle {
@@ -252,15 +308,10 @@ export component TelemetryStrip inherits Rectangle {
             }
             if View.metrics.length == 0: Label { text: View.online == 0 ? "Offline" : "Waiting for statistics…"; font-size: 11px; color: Theme.dim; }
         }
-        if View.page != 0 && View.selected == 0: Label {
-            text: View.pages[View.page] + "  ·  " + View.count; font-size: 11.5px; font-weight: 500; color: Theme.muted;
-        }
         if View.selected > 0: HorizontalLayout {
             spacing: 6px; cross-axis-alignment: center; horizontal-stretch: 0;
             Label { text: "\{View.selected} selected"; font-size: 11.5px; color: Theme.accent; font-weight: 600; }
-            Tool { icon: @image-url("icons/trash-2.svg"); tip: "Delete selected…"; danger: true;
-                enabled: !View.busy && !View.loading && View.error == ""; clicked => { View.action("delete",""); } }
-            Tool { icon: @image-url("icons/x.svg"); tip: "Deselect"; clicked => { View.action("clear",""); } }
+            SelectionTools {}
         }
         Rectangle { horizontal-stretch: 1; }
         HorizontalLayout {
@@ -274,7 +325,7 @@ export component TelemetryStrip inherits Rectangle {
 export component Resources inherits Rectangle {
     background: Theme.panel;
     VerticalLayout {
-        TelemetryStrip {}
+        if View.page == 0: TelemetryStrip {}
         Row { header: true; }
         list := ListView {
             vertical-stretch: 1; horizontal-scrollbar-policy: always-off;
@@ -282,7 +333,7 @@ export component Resources inherits Rectangle {
         }
     }
     if View.rows.length == 0: VerticalLayout {
-        x: 0px; y: 58px; width: 100%; height: parent.height - 58px;
+        x: 0px; y: View.page == 0 ? 58px : 26px; width: 100%; height: parent.height - self.y;
         alignment: center; spacing: 10px;
         if View.loading: Spinner { cross-axis-self-alignment: center; }
         if !View.loading: Glyph { cross-axis-self-alignment: center; source: @image-url("icons/search.svg"); size: 23px; }

@@ -74,6 +74,27 @@ fn entries(mut items: Vec<docker::DiskItem>) -> ModelRc<DiskEntry> {
 
 fn filter(ui: &AppWindow) {
     let state = ui.global::<DiskState>();
+    if state.get_selected() == -1 {
+        let query = ui.global::<View>().get_query().trim().to_lowercase();
+        let visible: Vec<_> = state
+            .get_buckets()
+            .iter()
+            .enumerate()
+            .filter(|(_, group)| {
+                state.invoke_chosen(group.kind.clone()) || category_matches(group, &query)
+            })
+            .map(|(index, _)| index as i32)
+            .collect();
+        if !state
+            .get_visible_indices()
+            .iter()
+            .eq(visible.iter().copied())
+        {
+            state.set_visible_indices(ModelRc::new(VecModel::from(visible)));
+        }
+        state.set_results(ModelRc::default());
+        return;
+    }
     let Some(group) = state.get_buckets().row_data(state.get_selected() as usize) else {
         state.set_results(ModelRc::default());
         return;
@@ -93,6 +114,13 @@ fn filter(ui: &AppWindow) {
     }
 }
 
+fn category_matches(group: &DiskBucket, query: &str) -> bool {
+    query.is_empty()
+        || [&group.kind, &group.title, &group.category]
+            .iter()
+            .any(|label| label.to_lowercase().contains(query))
+}
+
 // The UI distinguishes active workloads from stopped container layers.
 // Dangling images are an alternative scope of image cleanup, never extra storage.
 fn breakdown(data: Vec<docker::DiskCategory>) -> Vec<docker::DiskCategory> {
@@ -107,10 +135,13 @@ fn breakdown(data: Vec<docker::DiskCategory>) -> Vec<docker::DiskCategory> {
                     .filter(|item| !item.active && !item.id.is_empty() && item.id == item.name)
                     .cloned()
                     .collect();
+                if items.is_empty() {
+                    groups.push(d);
+                    continue;
+                }
                 // Docker reports one reclaimable total for all images. Estimate a
                 // subset from unique layers, never from the sum of shared sizes.
-                let amount = if !items.is_empty() && items.len() == d.total.saturating_sub(d.active)
-                {
+                let amount = if items.len() == d.total.saturating_sub(d.active) {
                     d.reclaimable
                 } else {
                     items
@@ -129,8 +160,16 @@ fn breakdown(data: Vec<docker::DiskCategory>) -> Vec<docker::DiskCategory> {
                 });
             }
             "containers" => {
-                let (active, inactive) = d.items.into_iter().partition(|item| item.active);
-                let stopped_size = d.reclaimable.min(d.size);
+                let (active, inactive): (Vec<_>, Vec<_>) =
+                    d.items.into_iter().partition(|item| item.active);
+                // A paused or restarting workload can be missed by an older
+                // client's summary. Always protect it in the detailed list.
+                d.active = d.active.max(active.len()).min(d.total);
+                let stopped_size = if d.total == d.active {
+                    0
+                } else {
+                    d.reclaimable.min(d.size)
+                };
                 groups.push(docker::DiskCategory {
                     kind: "active".into(),
                     total: d.active,
@@ -142,6 +181,7 @@ fn breakdown(data: Vec<docker::DiskCategory>) -> Vec<docker::DiskCategory> {
                 d.total = d.total.saturating_sub(d.active);
                 d.active = 0;
                 d.size = stopped_size;
+                d.reclaimable = stopped_size;
                 d.items = inactive;
                 groups.push(d);
             }
@@ -161,24 +201,59 @@ fn breakdown(data: Vec<docker::DiskCategory>) -> Vec<docker::DiskCategory> {
 }
 
 fn display_size(bytes: u64) -> SharedString {
-    if (1_000_000_000..1_000_000_000_000).contains(&bytes) {
-        format!("{:.1} GB", bytes as f64 / 1e9).into()
-    } else {
-        size(bytes)
+    match bytes {
+        0 => "0.0 GB".into(),
+        100_000_000..1_000_000_000 if bytes.is_multiple_of(100_000_000) => {
+            format!("{:.1} GB", bytes as f64 / 1e9).into()
+        }
+        1_000_000..1_000_000_000 => format!("{:.1} MB", bytes as f64 / 1e6).into(),
+        1_000_000_000..1_000_000_000_000 => format!("{:.1} GB", bytes as f64 / 1e9).into(),
+        _ => size(bytes),
     }
 }
 
-fn render(ui: &AppWindow, data: Vec<docker::DiskCategory>) {
+pub fn badge(n: u64) -> SharedString {
+    format!("{:.1}G", n as f64 / 1e9).into()
+}
+
+fn reclaimable_total(groups: &[docker::DiskCategory]) -> u64 {
+    // Count the adjusted container layers and include dangling images only
+    // through their parent images category.
+    groups
+        .iter()
+        .filter(|group| group.kind != "dangling")
+        .map(|group| group.reclaimable)
+        .sum()
+}
+
+fn render(ui: &AppWindow, data: Vec<docker::DiskCategory>, volume_directory: String) {
     let state = ui.global::<DiskState>();
+    state.set_volume_directory(volume_directory.into());
     let total: u64 = data.iter().map(|d| d.size).sum();
-    let reclaimable: u64 = data.iter().map(|d| d.reclaimable).sum();
+    let mut data = breakdown(data);
+    let reclaimable = reclaimable_total(&data);
     state.set_total(display_size(total));
     state.set_reclaimable(display_size(reclaimable));
+    state.set_badge(badge(reclaimable));
     state.set_percent(percent(fraction(reclaimable, total)));
     let previous = state.get_buckets().row_data(state.get_selected() as usize);
+    // A poll can lose a category while the user is choosing what to prune.
+    // Keep the checked row visible and block cleanup until they uncheck it.
+    for group in state.get_buckets().iter() {
+        if state.invoke_chosen(group.kind.clone())
+            && !data
+                .iter()
+                .any(|category| category.kind == group.kind.as_str())
+        {
+            data.push(docker::DiskCategory {
+                kind: group.kind.to_string(),
+                ..Default::default()
+            });
+        }
+    }
     let mut start = 0.0;
     let mut amounts = Vec::new();
-    let groups: Vec<_> = breakdown(data)
+    let groups: Vec<_> = data
         .into_iter()
         .map(|d| {
             let (title, category, unit) = match d.kind.as_str() {
@@ -190,7 +265,7 @@ fn render(ui: &AppWindow, data: Vec<docker::DiskCategory>) {
                     "container",
                 ),
                 "volumes" => ("Volumes", "Orphaned Local Volumes", "volume"),
-                "cache" => ("Build cache", "BuildKit Layer Cache", "layer"),
+                "cache" => ("BuildKit cache", "BuildKit Layer Cache", "layer"),
                 "active" => (
                     "Active containers",
                     "Active Workloads (Protected)",
@@ -205,7 +280,9 @@ fn render(ui: &AppWindow, data: Vec<docker::DiskCategory>) {
             };
             let unused = d.total.saturating_sub(d.active);
             let count = if d.kind == "active" { d.active } else { unused };
-            let eligible = d.kind != "active" && unused > 0;
+            let eligible = d.kind != "active"
+                && unused > 0
+                && (d.items.is_empty() || d.items.iter().any(|item| !item.active));
             if eligible {
                 amounts.push((d.kind.clone(), d.reclaimable));
             }
@@ -238,34 +315,22 @@ fn render(ui: &AppWindow, data: Vec<docker::DiskCategory>) {
     state.set_buckets(ModelRc::new(VecModel::from(groups)));
     state.set_selected(selected.map_or(-1, |index| index as i32));
 
-    // Preserve explicit choices across polls only while they are still eligible.
-    let available = |key: &str| amounts.iter().any(|(kind, _)| kind == key);
-    state.set_images(state.get_images() && available("images"));
-    state.set_dangling(state.get_dangling() && available("dangling"));
-    state.set_containers(state.get_containers() && available("containers"));
-    state.set_cache(state.get_cache() && available("cache"));
-    state.set_volumes(state.get_volumes() && available("volumes"));
     let weak = ui.as_weak();
     state.on_recalculate(move || {
         let Some(ui) = weak.upgrade() else { return };
         let state = ui.global::<DiskState>();
-        let sum = amounts
+        let (selected, sum) = amounts
             .iter()
-            .filter(|(kind, _)| match kind.as_str() {
-                "images" => state.get_images(),
-                "dangling" => state.get_dangling() && !state.get_images(),
-                "cache" => state.get_cache(),
-                "containers" => state.get_containers(),
-                "volumes" => state.get_volumes(),
-                _ => false,
-            })
-            .map(|(_, bytes)| *bytes)
-            .sum();
+            .filter(|(kind, _)| state.invoke_chosen(kind.as_str().into()))
+            .fold((0, 0u64), |(count, sum), (_, bytes)| {
+                (count + 1, sum + bytes)
+            });
+        state.set_unavailable(selected != state.get_count());
         state.set_estimate(display_size(sum));
+        filter(&ui);
     });
     state.invoke_recalculate();
     state.set_loaded(true);
-    filter(ui);
 }
 
 pub fn refresh(ui: &AppWindow) {
@@ -274,21 +339,32 @@ pub fn refresh(ui: &AppWindow) {
         return;
     }
     state.set_busy(true);
-    work(ui, docker::disk, |ui, result| {
-        let state = ui.global::<DiskState>();
-        state.set_busy(false);
-        match result {
-            Ok(data) => {
-                state.set_error("".into());
-                render(ui, data);
+    work(
+        ui,
+        || {
+            docker::disk().map(|data| {
+                let volume_directory = data
+                    .iter()
+                    .find_map(docker::DiskCategory::volume_directory)
+                    .unwrap_or_default();
+                (data, volume_directory)
+            })
+        },
+        |ui, result| {
+            let state = ui.global::<DiskState>();
+            state.set_busy(false);
+            match result {
+                Ok((data, volume_directory)) => {
+                    state.set_error("".into());
+                    render(ui, data, volume_directory);
+                }
+                Err(e) => {
+                    state.set_stage(0);
+                    state.set_error(e.to_string().into());
+                }
             }
-            Err(e) => {
-                state.set_stage(0);
-                state.invoke_clear_selection();
-                state.set_error(e.to_string().into());
-            }
-        }
-    });
+        },
+    );
 }
 
 // Docker and BuildKit use different labels. Show the daemon's reported numbers
@@ -437,10 +513,28 @@ mod tests {
         assert_eq!(size(0), "0 B");
         assert_eq!(size(56_230), "56.23 kB");
         assert_eq!(size(10_000_000_000), "10 GB");
+        assert_eq!(display_size(300_000_000), "0.3 GB");
+        assert_eq!(display_size(34_200_000), "34.2 MB");
+        assert_eq!(badge(11_900_000_000), "11.9G");
+        assert_eq!(badge(0), "0.0G");
         assert_eq!(display_size(13_570_000_000), "13.6 GB");
         assert_eq!(percent(fraction(0, 0)), "0.0%");
         assert_eq!(percent(fraction(10, 1_000_000)), "<0.1%");
         assert_eq!(percent(fraction(12, 30)), "40.0%");
+    }
+
+    #[test]
+    fn category_filter_accepts_display_names_and_kinds() {
+        let bucket = DiskBucket {
+            kind: "cache".into(),
+            title: "BuildKit cache".into(),
+            category: "BuildKit Layer Cache".into(),
+            ..Default::default()
+        };
+        for query in ["", "cache", "buildkit cache", "layer"] {
+            assert!(category_matches(&bucket, query));
+        }
+        assert!(!category_matches(&bucket, "image"));
     }
 
     #[test]
@@ -473,6 +567,23 @@ mod tests {
     }
 
     #[test]
+    fn badge_excludes_protected_containers_missed_by_the_summary() {
+        let groups = breakdown(vec![docker::DiskCategory {
+            kind: "containers".into(),
+            total: 1,
+            active: 0,
+            size: 300_000_000,
+            reclaimable: 300_000_000,
+            items: vec![docker::DiskItem {
+                active: true,
+                ..Default::default()
+            }],
+        }]);
+        assert_eq!(reclaimable_total(&groups), 0);
+        assert_eq!(badge(reclaimable_total(&groups)), "0.0G");
+    }
+
+    #[test]
     fn dangling_estimate_excludes_in_use_images_and_shared_layers() {
         let image = |id: &str, name: &str, active| docker::DiskItem {
             id: id.into(),
@@ -502,6 +613,7 @@ mod tests {
         assert_eq!(groups[1].total, 1);
         assert_eq!(groups[1].items[0].id, "aa");
         assert_eq!(groups[1].reclaimable, 20);
+        assert_eq!(reclaimable_total(&groups), 40);
 
         // When all unused images are dangling, prefer the daemon's estimate.
         images.items.pop();

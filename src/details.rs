@@ -17,6 +17,7 @@ static REVISION: AtomicU64 = AtomicU64::new(0);
 enum Content {
     Text(String),
     Directory(String, Vec<docker::FileEntry>),
+    Inspection(Vec<(&'static str, String)>, String),
 }
 
 fn load(ui: &AppWindow, task: impl FnOnce(i32, &str, &str) -> Result<Content> + Send + 'static) {
@@ -43,6 +44,22 @@ fn load(ui: &AppWindow, task: impl FnOnce(i32, &str, &str) -> Result<Content> + 
             }
             match result {
                 Ok(Content::Text(body)) => view.set_body(body.into()),
+                Ok(Content::Inspection(rows, raw)) => {
+                    let items: Vec<_> = rows
+                        .into_iter()
+                        .map(|(name, value)| Item {
+                            name: name.into(),
+                            info: if value.is_empty() {
+                                "—".into()
+                            } else {
+                                value.into()
+                            },
+                            ..Default::default()
+                        })
+                        .collect();
+                    view.set_inspection(ModelRc::new(VecModel::from(items)));
+                    view.set_body(raw.into());
+                }
                 Ok(Content::Directory(folder, entries)) => {
                     let prefix = folder.trim_end_matches('/');
                     let files: Vec<_> = entries
@@ -69,18 +86,25 @@ fn load(ui: &AppWindow, task: impl FnOnce(i32, &str, &str) -> Result<Content> + 
     });
 }
 
-const EXEC: &str = "Open a shell in the running container using your desktop terminal.\n\n\
-    Choose a shell installed in the image. Type exit to end the session.\n\
-    Commands run as the container’s configured user.";
+const EXEC: &str = "Choose a shell installed in this container to open it in a desktop terminal.\n\
+    The session runs as the container’s configured user. Type exit to close it.";
 
 pub fn open(ui: &AppWindow, tab: &str) {
     REVISION.fetch_add(1, Ordering::Relaxed);
     let view = ui.global::<View>();
     view.set_tab(tab.into());
     view.set_files(Default::default());
+    view.set_inspection(Default::default());
     view.set_body(Default::default());
     match (view.get_page(), tab) {
         (0, "Logs" | "Stats") => {}
+        (0, "Inspect") => load(ui, |_, key, _| {
+            let value = docker::inspect("container", key)?;
+            Ok(Content::Inspection(
+                container_inspection(&value),
+                serde_json::to_string_pretty(&value)?,
+            ))
+        }),
         (0, "Exec") => view.set_body(EXEC.into()),
         (0, "Files") => browse(ui, "/", true),
         _ => load(ui, |page, key, tab| {
@@ -272,6 +296,62 @@ fn keys(v: &Value) -> String {
         .flat_map(|o| o.keys().map(String::as_str))
         .collect::<Vec<_>>()
         .join(", ")
+}
+
+fn container_inspection(c: &Value) -> Vec<(&'static str, String)> {
+    let config = &c["Config"];
+    let networks = c["NetworkSettings"]["Networks"]
+        .as_object()
+        .into_iter()
+        .flatten()
+        .map(|(name, net)| {
+            let addresses = ["IPAddress", "GlobalIPv6Address"]
+                .into_iter()
+                .filter_map(|key| net[key].as_str())
+                .filter(|value| !value.is_empty())
+                .collect::<Vec<_>>()
+                .join(", ");
+            if addresses.is_empty() {
+                name.clone()
+            } else {
+                format!("{name} ({addresses})")
+            }
+        })
+        .collect::<Vec<_>>()
+        .join("  ·  ");
+    // Quote arguments for display only. Prefer the actual executable and
+    // argument vector over the default command stored in the image.
+    fn args(value: &Value) -> impl Iterator<Item = &str> {
+        value
+            .as_array()
+            .into_iter()
+            .flatten()
+            .filter_map(Value::as_str)
+    }
+    let command = if let Some(path) = c["Path"].as_str().filter(|s| !s.is_empty()) {
+        shell_words::join(std::iter::once(path).chain(args(&c["Args"])))
+    } else {
+        shell_words::join(args(&config["Entrypoint"]).chain(args(&config["Cmd"])))
+    };
+    // Keep values in raw JSON, where users can choose to reveal secrets.
+    let environment = args(&config["Env"])
+        .filter_map(|entry| entry.split_once('=').map(|(name, _)| name))
+        .collect::<Vec<_>>()
+        .join("  ·  ");
+    vec![
+        ("Container ID", text(&c["Id"])),
+        ("Image", text(&config["Image"])),
+        (
+            "Network / IP",
+            if networks.is_empty() {
+                text(&c["HostConfig"]["NetworkMode"])
+            } else {
+                networks
+            },
+        ),
+        ("Command", command),
+        ("Environment keys", environment),
+    ]
 }
 
 // Only selected operational metadata appears outside Inspect. In particular,
@@ -541,6 +621,23 @@ fn related(items: &[docker::Container], key: &str, volume: bool) -> String {
 mod tests {
     use super::*;
     use serde_json::json;
+
+    #[test]
+    fn inspection_uses_launch_arguments_and_hides_environment_values() {
+        let data = json!({
+            "Id":"abcdef", "Path":"app", "Args":["--file", "a b"],
+            "Config": {"Image":"demo", "Env":["TOKEN=secret", "PORT=80"], "Cmd":["old"]},
+            "NetworkSettings":{"Networks":{"web":{"IPAddress":"10.0.1.2","GlobalIPv6Address":"fd00::1"}}}
+        });
+        let rows = container_inspection(&data);
+        assert_eq!(rows[2].1, "web (10.0.1.2, fd00::1)");
+        assert_eq!(
+            shell_words::split(&rows[3].1).unwrap(),
+            ["app", "--file", "a b"]
+        );
+        assert_eq!(rows[4].1, "TOKEN  ·  PORT");
+        assert_eq!(data["Config"]["Env"][0], "TOKEN=secret");
+    }
 
     #[test]
     fn summaries_omit_environment_and_arguments() {

@@ -1,6 +1,7 @@
 import { Theme } from "theme.slint";
 import { View } from "state.slint";
 import { Button, Label, Glyph } from "controls.slint";
+import { LogState } from "logs.slint";
 import { DiskState } from "disk.slint";
 
 component Nav inherits Rectangle {
@@ -9,6 +10,7 @@ component Nav inherits Rectangle {
     in property <string> count;
     in property <bool> selected;
     in property <bool> online;
+    in property <string> tip: label;
     in property <bool> small;
     callback clicked;
     height: 28px; border-radius: 4px;
@@ -29,13 +31,13 @@ component Nav inherits Rectangle {
         if !root.small && root.online: Rectangle { width: 7px; height: 7px; border-radius: 4px; background: #10b981; }
     }
     area := TouchArea { mouse-cursor: pointer; clicked => { root.clicked(); } }
-    Tooltip { text: @markdown("\{root.label}"); }
+    Tooltip { text: @markdown("\{root.tip}"); }
 }
 
 component Section inherits Label {
     height: 24px; font-size: 10px; font-weight: 600;
     letter-spacing: 0.6px; color: Theme.dim;
-    vertical-alignment: bottom;
+    vertical-alignment: center;
 }
 
 component Meter inherits VerticalLayout {
@@ -63,38 +65,43 @@ export component Sidebar inherits Rectangle {
     private property <[image]> icons: [@image-url("icons/box.svg"),@image-url("icons/layers.svg"),
         @image-url("icons/scroll-text.svg"),@image-url("icons/database.svg"),@image-url("icons/hammer.svg"),@image-url("icons/hard-drive.svg")];
     private property <[string]> counts: [View.container-count, View.image-count, "", View.volume-count, View.build-count,
-        DiskState.loaded ? DiskState.total : View.disk-total];
+        DiskState.loaded ? DiskState.badge : View.disk-badge];
     background: Theme.sidebar;
     VerticalLayout {
         padding-top: 6px; padding-bottom: 6px;
         VerticalLayout {
             padding-left: 6px; padding-right: 7px; spacing: 2px;
-            if !root.small: HorizontalLayout { padding-left: 6px; Section { text: "ENGINE"; } }
+            if !root.small: HorizontalLayout {
+                padding-left: 6px; height: 26px; cross-axis-alignment: center;
+                Section { text: "ENGINE"; }
+                Button {
+                    flat: true; icon: @image-url("icons/settings.svg"); tip: "Settings"; width: 23px; height: 22px; size: 13px; inset: 4px;
+                    clicked => { View.action("settings",""); }
+                }
+                Button {
+                    flat: true; icon: @image-url("icons/panel-left.svg"); tip: "Collapse sidebar"; width: 23px; height: 22px; size: 13px; inset: 4px;
+                    clicked => { View.compact = true; View.persist(); }
+                }
+            }
             for item[i] in View.pages: VerticalLayout {
                 if i == 5 && !root.small: HorizontalLayout {
-                    padding-left: 6px; padding-top: 8px; padding-bottom: 4px;
+                    padding-left: 6px; padding-top: 6px; padding-bottom: 0;
                     Section { text: "MAINTENANCE"; }
                 }
                 Nav {
                     icon: root.icons[i]; label: item; selected: View.page == i; small: root.small;
+                    tip: i == 5 ? "Disk Usage · estimated reclaimable space" : item;
                     count: View.online == 1 ? root.counts[i] : ""; online: i == 2 && View.online == 1;
                     clicked => { View.navigate(i); }
                 }
             }
         }
         Rectangle { vertical-stretch: 1; }
-        HorizontalLayout {
-            height: root.small ? 60px : 34px; padding-left: 6px; padding-right: 6px; cross-axis-alignment: center;
-            if !root.small: Nav { icon: @image-url("icons/settings.svg"); label: "Settings"; clicked => { View.action("settings",""); } }
-            if root.small: VerticalLayout {
-                Button { flat: true; icon: @image-url("icons/settings.svg"); tip: "Settings"; height: 28px; size: 15px; clicked => { View.action("settings",""); } }
-                Button { flat: true; icon: @image-url("icons/panel-left.svg"); tip: "Expand sidebar"; height: 28px; size: 15px;
-                    clicked => { View.compact = false; View.persist(); } }
-            }
-            if !root.small: Button {
-                flat: true; icon: @image-url("icons/panel-left.svg"); tip: "Collapse sidebar"; height: 26px; size: 14px;
-                clicked => { View.compact = true; View.persist(); }
-            }
+        if root.small: VerticalLayout {
+            padding-left: 6px; padding-right: 6px;
+            Button { flat: true; icon: @image-url("icons/settings.svg"); tip: "Settings"; height: 28px; size: 15px; clicked => { View.action("settings",""); } }
+            Button { flat: true; icon: @image-url("icons/panel-left.svg"); tip: "Expand sidebar"; height: 28px; size: 15px;
+                clicked => { View.compact = false; View.persist(); } }
         }
         if !root.small: VerticalLayout {
             Rectangle { height: 1px; background: Theme.line; }
@@ -105,7 +112,7 @@ export component Sidebar inherits Rectangle {
                 HorizontalLayout {
                     height: 16px; spacing: 4px;
                     Label { text: View.runtime; font-family: Theme.mono; font-size: 10.5px; color: Theme.dim; }
-                    Label { text: View.version; font-size: 10.5px; color: Theme.dim; horizontal-stretch: 0; }
+                    Label { text: View.version; font-size: 10.5px; color: Theme.dim; horizontal-alignment: right; horizontal-stretch: 0; }
                 }
             }
         }
@@ -126,7 +133,7 @@ component Command inherits Rectangle {
     accessible-action-default => { if root.enabled { root.clicked(); } }
     background: hit.pressed ? Theme.tint : active ? Theme.wash : hit.has-hover && enabled ? Theme.hover : transparent;
     border-width: 1px; border-radius: 4px; opacity: enabled ? 1 : 0.4;
-    border-color: active ? Theme.accent.with-alpha(0.52) : hit.has-hover && enabled ? Theme.line : transparent;
+    border-color: active ? Theme.selected-border : hit.has-hover && enabled ? Theme.line : transparent;
     content := HorizontalLayout {
         cross-axis-alignment: center; spacing: 5px; padding-left: root.compact ? 6px : 9px; padding-right: root.compact ? 6px : 9px;
         Glyph { source: root.icon; size: 14px; colorize: root.active ? Theme.accent : Theme.text; }
@@ -182,12 +189,12 @@ component ResourceFilter inherits Rectangle {
     height: 26px; border-radius: 4px;
     background: Theme.input; border-width: 1px; border-color: field.has-focus ? Theme.accent : Theme.line;
     Glyph { size: 13px; x: 7px; source: @image-url("icons/search.svg"); colorize: Theme.dim; }
-    if View.query == "": Label { x: 25px; width: parent.width - 48px; text: "Filter resources…"; color: Theme.dim; font-size: 11.5px; }
+    if View.query == "": Label { x: 25px; width: parent.width - 48px; text: View.page == 5 ? "Filter categories…" : "Filter resources..."; color: Theme.dim; font-size: 11.5px; }
     field := TextInput {
         x: 25px; width: parent.width - 50px; height: 100%; single-line: true;
         font-size: 11.5px; vertical-alignment: center; text <=> View.query; color: Theme.text;
         selection-background-color: Theme.accent; accessible-label: "Filter resources";
-        edited => { View.update(); }
+        edited => { if View.page != 5 { View.update(); } }
     }
     if !field.has-focus && View.query == "": Rectangle {
         x: parent.width - 20px; width: 15px; height: 17px; border-radius: 3px;
@@ -197,7 +204,35 @@ component ResourceFilter inherits Rectangle {
     if View.query != "": Button {
         x: parent.width - 23px; width: 20px; height: 20px; inset: 3px;
         size: 13px; icon: @image-url("icons/x.svg"); tip: "Clear filter"; flat: true;
-        clicked => { View.query = ""; View.update(); field.focus(); }
+        clicked => { View.query = ""; if View.page != 5 { View.update(); } field.focus(); }
+    }
+}
+
+component StatusFilter inherits Command {
+    label: View.filter > 0 ? View.filters[View.filter] : "Filter";
+    tip: "Filter by status";
+    active: View.filter > 0;
+    icon: @image-url("icons/filter.svg");
+    clicked => { choices.show(); }
+    choices := PopupWindow {
+        y: root.height + 4px; width: 146px; height: View.filters.length * 26px + 10px;
+        close-policy: close-on-click-outside;
+        Rectangle {
+            background: Theme.panel; border-color: Theme.strong; border-width: 1px; border-radius: 5px;
+            VerticalLayout {
+                padding: 5px;
+                for option[i] in View.filters: Rectangle {
+                    height: 26px; border-radius: 3px;
+                    background: hit.has-hover ? Theme.hover : View.filter == i ? Theme.wash : transparent;
+                    Label { x: 8px; text: option; font-size: 11.5px; }
+                    if View.filter == i: Glyph {
+                        x: parent.width - 21px; source: @image-url("icons/check.svg"); size: 13px; colorize: Theme.accent;
+                    }
+                    accessible-role: button; accessible-label: option; accessible-action-default => { hit.clicked(); }
+                    hit := TouchArea { clicked => { View.filter = i; View.update(); choices.close(); } }
+                }
+            }
+        }
     }
 }
 
@@ -223,31 +258,32 @@ export component TopBar inherits Rectangle {
             TouchArea { double-clicked => { root.toggle-window(); } }
         }
         Separator {}
-        if View.page == 0: Command {
+        Command {
             label: "Start"; icon: @image-url("icons/play.svg"); compact: root.tight;
-            enabled: root.can-edit && View.can-start;
+            enabled: View.page == 0 && root.can-edit && View.can-start;
             clicked => { View.action("start", root.target); }
         }
-        if View.page == 0: Command {
+        Command {
             label: "Stop"; icon: @image-url("icons/square.svg"); compact: root.tight;
-            enabled: root.can-edit && View.can-stop;
+            enabled: View.page == 0 && root.can-edit && View.can-stop;
             clicked => { View.action("stop", root.target); }
         }
-        if View.page == 0: Command {
+        Command {
             label: "Restart"; icon: @image-url("icons/rotate-cw.svg"); compact: root.tight;
-            enabled: root.can-edit && View.can-restart;
+            enabled: View.page == 0 && root.can-edit && View.can-restart;
             clicked => { View.action("restart", root.target); }
         }
-        if View.page == 0: Separator {}
-        if View.page == 0: Command {
+        Separator {}
+        if View.page == 1 || View.page == 3 || View.page == 4: StatusFilter { compact: root.tight; }
+        if View.page == 0 || View.page == 2 || View.page == 5: Command {
             label: "Group"; icon: @image-url("icons/layers.svg"); compact: root.tight;
-            tip: "Group by Compose project"; active: View.grouped;
+            tip: "Group by Compose project"; enabled: View.page == 0; active: self.enabled && View.grouped;
             clicked => { View.grouped = !View.grouped; View.update(); View.persist(); }
         }
         Command { label: "Refresh"; icon: @image-url("icons/refresh-cw.svg"); compact: root.tight; tip: "Refresh  ·  F5"; clicked => { View.refresh(); } }
         if View.page != 2 && View.page != 5: Command {
             label: View.page == 0 ? "Run container" : View.page == 1 ? "Pull image" : View.page == 3 ? "Create volume" : "Build image";
-            enabled: root.can-edit; compact: View.page == 0 || root.tight;
+            enabled: root.can-edit; compact: true;
             icon: View.page == 1 ? @image-url("icons/download.svg") : View.page == 4 ? @image-url("icons/hammer.svg") : @image-url("icons/plus.svg");
             clicked => { View.action(View.page == 0 ? "run" : View.page == 1 ? "pull" : View.page == 3 ? "create" : "build", ""); }
         }
@@ -256,7 +292,13 @@ export component TopBar inherits Rectangle {
             if View.busy: Label { text: "Working…"; font-size: 11px; color: Theme.muted; horizontal-alignment: center; width: 100%; }
             TouchArea { double-clicked => { root.toggle-window(); } }
         }
-        if View.page != 2 && View.page != 5: ResourceFilter { width: root.width < 960px ? 166px : 210px; }
+        if View.page != 2 && (View.page != 5 || DiskState.selected < 0): ResourceFilter { width: root.width < 960px ? 166px : 210px; }
+        if View.page == 2: Command {
+            label: "Search logs"; icon: @image-url("icons/search.svg");
+            tip: "Search, filter and export logs · Ctrl+F";
+            active: LogState.global-tools || LogState.filtered;
+            clicked => { LogState.global-tools = !LogState.global-tools; }
+        }
         Separator {}
         Command {
             icon: Theme.dark ? @image-url("icons/sun.svg") : @image-url("icons/moon.svg");
@@ -291,16 +333,18 @@ export component StatusBar inherits Rectangle {
             StatusLabel { text: View.online == 1 ? "Connected" : View.online == -1 ? "Connecting…" : "Disconnected"; }
         }
         trigger := Rectangle {
-            height: 18px; width: min(196px, context-label.preferred-width + 24px);
+            height: 18px; width: min(196px, context-label.preferred-width + 26px);
             border-radius: 3px;
-            background: View.dialog == "contexts" ? Theme.tint : context-hit.has-hover ? Theme.hover : transparent;
+            background: View.dialog == "contexts" || context-hit.has-hover ? Theme.hover : transparent;
+            border-width: 1px;
+            border-color: View.dialog == "contexts" || context-hit.has-hover ? Theme.strong : transparent;
             opacity: View.busy && View.connecting == "" ? 0.5 : 1;
             accessible-role: button; accessible-label: "Docker context · \{View.context}";
             accessible-action-default => { View.list-contexts(); }
             Tooltip { text: @markdown("Switch Docker context · Ctrl+K\n\n\{View.context} · \{View.engine}"); }
             HorizontalLayout {
                 padding-left: 5px; padding-right: 5px; spacing: 4px; cross-axis-alignment: center;
-                context-label := StatusLabel { text: View.context; font-weight: 600; color: Theme.text; }
+                context-label := StatusLabel { text: View.context; font-family: Theme.mono; font-weight: 500; color: Theme.text; }
                 Glyph { source: @image-url("icons/chevron-down.svg"); transform-rotation: 180deg; size: 10px; }
             }
             context-hit := TouchArea {
@@ -317,7 +361,7 @@ export component StatusBar inherits Rectangle {
         if root.width >= 1080px && View.page != 5 && View.page != 2: StatusLabel { text: "Right-click row for actions"; }
         StatusLabel {
             font-family: Theme.mono;
-            text: View.maximized ? "Ctrl+Enter restore  ·  Esc close" : View.page == 5 ? "Ctrl+T theme  ·  F5 refresh" : "Ctrl+T theme  ·  / filter";
+            text: View.maximized ? "Ctrl+Enter restore  ·  Esc close" : "Ctrl+T theme  ·  / filter";
         }
     }
 }
