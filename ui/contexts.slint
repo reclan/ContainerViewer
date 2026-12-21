@@ -42,15 +42,15 @@ export component ContextPicker inherits FocusScope {
     Rectangle {
         x: root.anchor; y: root.height - 26px - self.height;
         width: 280px; height: contents.preferred-height;
-        background: Theme.panel; border-width: 1px; border-color: Theme.strong; border-radius: 5px;
+        background: Theme.panel; border-width: 1px; border-color: Theme.line; border-radius: 5px;
         drop-shadow-color: Theme.dark ? #0009 : #10192830;
         drop-shadow-blur: 14px; drop-shadow-offset-y: 3px;
         TouchArea { }
         contents := VerticalLayout {
             padding: 5px; spacing: 4px;
             HorizontalLayout {
-                height: 22px; padding-left: 6px; padding-right: 2px; cross-axis-alignment: center;
-                Label { text: "Docker context"; font-size: 11.5px; font-weight: 600; }
+                height: 26px; padding-left: 6px; padding-right: 6px; cross-axis-alignment: center;
+                Label { text: "DOCKER CONTEXT"; font-size: 10.5px; letter-spacing: 0.42px; font-weight: 600; color: Theme.dim; }
                 Button {
                     flat: true; width: 20px; height: 20px; size: 11px; inset: 4px;
                     icon: @image-url("icons/refresh-cw.svg"); tip: "Refresh contexts · F5";
@@ -58,7 +58,7 @@ export component ContextPicker inherits FocusScope {
                     clicked => { View.list-contexts(); }
                 }
             }
-            Rectangle { height: 1px; background: Theme.line; }
+            Rectangle { height: 1px; background: Theme.subtle; }
             if View.contexts-loading: Label {
                 text: "Loading Docker contexts…"; height: 34px; horizontal-alignment: center;
                 color: Theme.muted; font-size: 11.5px;
@@ -72,7 +72,9 @@ export component ContextPicker inherits FocusScope {
                     y: i * root.row-height; x: 0;
                     width: list.visible-width; height: root.row-height;
                     // Mark the connected context independently of keyboard focus.
-                    background: i == root.cursor ? Theme.wash : hit.has-hover ? Theme.hover : transparent;
+                    background: item.label == View.context ? Theme.wash : hit.has-hover || i == root.cursor ? Theme.hover : transparent;
+                    border-width: 1px;
+                    border-color: item.label == View.context ? Theme.selected-border : transparent;
                     border-radius: 3px;
                     accessible-role: button;
                     accessible-label: "\{item.label} · \{item.endpoint}";
@@ -81,10 +83,18 @@ export component ContextPicker inherits FocusScope {
                         padding-left: 6px; padding-right: 6px; padding-top: 5px; padding-bottom: 5px; spacing: 6px; cross-axis-alignment: center;
                         VerticalLayout {
                             horizontal-stretch: 1; min-width: 0;
-                            Label { text: item.label; font-size: 11.5px; font-weight: 550; }
+                            HorizontalLayout {
+                                spacing: 4px;
+                                Label {
+                                    text: item.label; font-family: Theme.mono; font-size: 11.5px;
+                                    font-weight: item.label == View.context ? 600 : 500; horizontal-stretch: 0;
+                                    max-width: 182px;
+                                }
+                                Label { text: item.kind; color: Theme.dim; font-size: 10px; }
+                            }
                             Label {
                                 text: item.label == View.connecting ? "Connecting…" : item.endpoint;
-                                color: Theme.muted; font-size: 10px; font-family: Theme.mono;
+                                color: Theme.dim; font-size: 10px; font-family: Theme.mono;
                             }
                         }
                         if item.label == View.context: Glyph { size: 13px; source: @image-url("icons/check.svg"); colorize: Theme.accent; }
@@ -102,10 +112,10 @@ export component ContextPicker inherits FocusScope {
                     max-height: 112px;
                 }
             }
-            Rectangle { height: 1px; background: Theme.line; }
+            Rectangle { height: 1px; background: Theme.subtle; }
             HorizontalLayout {
                 height: 17px; padding-left: 6px;
-                Label { text: "Changes apply only to this window."; font-size: 10px; color: Theme.muted; }
+                Label { text: "Applies to this window only · Global CLI unchanged"; font-size: 10px; color: Theme.muted; }
             }
         }
     }

@@ -1,4 +1,4 @@
-use crate::{AppWindow, Item, Metric, View, docker::*};
+use crate::{AppWindow, Item, Metric, PortLabel, View, docker::*};
 use chrono::{DateTime, Utc};
 use slint::{ComponentHandle, ModelRc, SharedString, VecModel};
 use std::collections::{HashMap, HashSet, VecDeque};
@@ -46,6 +46,47 @@ pub fn bytes(size: u64) -> String {
     unreachable!()
 }
 
+fn compact_size(size: u64) -> String {
+    let value = bytes(size);
+    if let Some((num, unit)) = value.split_once(' ')
+        && num.contains('.')
+    {
+        format!("{} {unit}", num.trim_end_matches('0').trim_end_matches('.'))
+    } else {
+        value
+    }
+}
+
+// Docker often reports the same public port for the IPv4 and IPv6 wildcard
+// addresses. Render one label and retain the exact target of each link.
+fn port_labels(ports: &[Port], local_running: bool) -> (String, Vec<PortLabel>) {
+    let mut seen = HashSet::new();
+    let mut text = String::new();
+    let mut links = Vec::new();
+    for port in ports {
+        let label = port.label();
+        if !seen.insert(label.clone()) {
+            continue;
+        }
+        if !text.is_empty() {
+            text.push_str(", ");
+        }
+        // Only IP literals, port numbers and protocol names appear in this ASCII column.
+        if local_running && port.public != 0 && port.protocol == "tcp" {
+            links.push(PortLabel {
+                offset: text.len() as i32,
+                length: label.len() as i32,
+                binding: port.binding().into(),
+            });
+        }
+        text.push_str(&label);
+    }
+    if text.is_empty() {
+        text.push('—');
+    }
+    (text, links)
+}
+
 fn compact_memory(bytes: u64) -> String {
     if bytes == 0 {
         return "0M".into();
@@ -68,15 +109,39 @@ fn elapsed(s: i64) -> String {
     }
 }
 
-fn age(t: &str) -> String {
-    DateTime::parse_from_rfc3339(t)
-        .map(|t| {
-            format!(
-                "{} ago",
-                elapsed((Utc::now() - t.to_utc()).num_seconds().max(0))
-            )
+fn age(t: &str, suffix: &str) -> String {
+    let Ok(t) = DateTime::parse_from_rfc3339(t) else {
+        return "—".into();
+    };
+    let seconds = (Utc::now() - t.to_utc()).num_seconds().max(0);
+    let span = if (3600..86400).contains(&seconds) {
+        format!("{}h", seconds / 3600)
+    } else {
+        elapsed(seconds)
+    };
+    format!("{span}{suffix}")
+}
+
+fn calendar_date(timestamp: &str) -> String {
+    DateTime::parse_from_rfc3339(timestamp)
+        .map(|time| {
+            time.with_timezone(&chrono::Local)
+                .format("%Y-%m-%d")
+                .to_string()
         })
         .unwrap_or_else(|_| "—".into())
+}
+
+fn cache_percent(build: &Build) -> Option<f64> {
+    (build.total_steps != 0).then(|| 100.0 * build.cached_steps as f64 / build.total_steps as f64)
+}
+
+fn build_time(seconds: i64) -> String {
+    if (60..3600).contains(&seconds) {
+        format!("{}m {}s", seconds / 60, seconds % 60)
+    } else {
+        elapsed(seconds)
+    }
 }
 
 fn duration(b: &Build) -> i64 {
@@ -115,33 +180,34 @@ fn matches(q: &str, fields: &[&str]) -> bool {
     q.is_empty() || fields.iter().any(|s| s.to_lowercase().contains(q))
 }
 
-fn sparkline(vals: &[f64], color: &str) -> slint::Image {
+pub(crate) fn sparkline(vals: &[f64], color: &str) -> slint::Image {
     if vals.is_empty() {
         return Default::default();
     }
-    let max = vals.iter().copied().fold(0.01, f64::max);
-    let min = vals
+    // Keep a zero baseline so small changes do not fill the entire graph.
+    let peak = vals.iter().copied().fold(1.0, f64::max);
+    let points = vals
         .iter()
-        .copied()
-        .fold(f64::INFINITY, f64::min)
-        .min(max * 0.94);
-    let mut points = String::new();
-    for (i, v) in vals.iter().enumerate() {
-        let x = if vals.len() == 1 {
-            94.
-        } else {
-            1. + 93. * i as f64 / (vals.len() - 1) as f64
-        };
-        let y = 25. - (v - min) * 21. / (max - min);
-        points.push_str(&format!("{x},{y:.2} "));
-    }
-    let x = if vals.len() == 1 { 94 } else { 1 };
+        .enumerate()
+        .map(|(i, v)| {
+            let x = 51.0 * i as f64 / (vals.len() - 1).max(1) as f64;
+            let y = 15.0 - v * 14.0 / peak;
+            format!("{x:.1},{y:.1}")
+        })
+        .collect::<Vec<_>>()
+        .join(" ");
+    let line = if vals.len() == 1 {
+        format!(
+            r#"<circle cx="1" cy="{}" r="1" fill="{color}"/>"#,
+            15.0 - vals[0] * 14.0 / peak
+        )
+    } else {
+        format!(
+            r#"<polyline points="{points}" fill="none" stroke="{color}" stroke-width="1.5" stroke-linejoin="round" stroke-linecap="round"/>"#
+        )
+    };
     let svg = format!(
-        r#"<svg xmlns="http://www.w3.org/2000/svg" width="96" height="28" viewBox="0 0 96 28">
-      <polygon points="{x},27 {points}94,27" fill="{color}" fill-opacity="0.12"/>
-      <polyline points="{points}" fill="none" stroke="{color}" stroke-width="1.8" stroke-linejoin="round"/>
-      <circle cx="94" cy="{:.2}" r="1.9" fill="{color}"/></svg>"#,
-        25. - (vals.last().unwrap() - min) * 21. / (max - min)
+        r#"<svg xmlns="http://www.w3.org/2000/svg" width="52" height="16" viewBox="0 0 52 16">{line}</svg>"#
     );
     slint::Image::load_from_svg_data(svg.as_bytes()).unwrap_or_default()
 }
@@ -185,7 +251,7 @@ pub fn page_config(view: &View<'_>) {
                 "Completed",
                 "Build ID",
             ],
-            &["All", "Completed", "Failed", "Running"],
+            &["All", "Succeeded", "Failed", "Running"],
         ),
         _ => (&[], &[]),
     };
@@ -213,7 +279,7 @@ impl Data {
             ),
             (
                 "MEM",
-                bytes(ram),
+                format!("{:.2} GiB", ram as f64 / (1u64 << 30) as f64),
                 format!("of {}", bytes(self.engine.memory)),
                 "#10b981",
             ),
@@ -328,7 +394,7 @@ impl Data {
                 let ports = c
                     .ports
                     .iter()
-                    .map(|p| format!("{}:{}:{}/{}", p.host, p.public, p.private, p.protocol))
+                    .map(Port::binding)
                     .collect::<Vec<_>>()
                     .join("\n");
                 if !(match filter {
@@ -350,29 +416,11 @@ impl Data {
                         .push(c.id.clone());
                 }
                 let stats = self.stats.get(&c.id);
-                let port = c.ports.iter().find(|p| p.protocol == "tcp");
-                let mut published = Vec::new();
-                for p in c
-                    .ports
-                    .iter()
-                    .filter(|p| p.protocol == "tcp")
-                    .chain(c.ports.iter().filter(|p| p.protocol != "tcp"))
-                {
-                    let suffix = if p.protocol == "tcp" {
-                        String::new()
-                    } else {
-                        format!("/{}", p.protocol)
-                    };
-                    let map = format!("{}:{}{suffix}", p.public, p.private);
-                    if !published.contains(&map) {
-                        published.push(map);
-                    }
-                }
-                let port_label = if published.is_empty() {
-                    "—".to_owned()
-                } else {
-                    published.join(", ")
-                };
+                let port = c.published_tcp();
+                let (port_text, labels) = port_labels(
+                    &c.ports,
+                    running && self.engine.endpoint.starts_with("unix:///"),
+                );
                 let cpu = stats.map_or(0., |s| s.cpu);
                 let ram = stats.map_or(0, |s| s.memory);
                 add(
@@ -382,6 +430,10 @@ impl Data {
                         subtitle: short(&c.id).into(),
                         status: if running && !c.health.is_empty() {
                             title(&c.health).into()
+                        } else if c.state == "exited"
+                            && let Some(code) = c.exit_code
+                        {
+                            format!("Exited ({code})").into()
                         } else {
                             title(&c.state).into()
                         },
@@ -395,10 +447,8 @@ impl Data {
                             0
                         },
                         info: c.image.as_str().into(),
-                        extra: port_label.into(),
-                        link: port.is_some()
-                            && running
-                            && self.engine.endpoint.starts_with("unix:///"),
+                        extra: port_text.into(),
+                        ports: model(labels),
                         hint: ports.into(),
                         value: stats
                             .map(|_| format!("{cpu:.1}%"))
@@ -452,7 +502,7 @@ impl Data {
                         info: i.tag.as_str().into(),
                         extra: bytes(i.size).into(),
                         value: i.containers.to_string().into(),
-                        last: age(&i.created).into(),
+                        last: age(&i.created, "").into(),
                         ..Default::default()
                     },
                     numeric(sort, i.size, i.containers, &i.created),
@@ -475,17 +525,21 @@ impl Data {
                         status: if used { "In use" } else { "Unused" }.into(),
                         tone: if used { 1 } else { 0 },
                         info: v.driver.as_str().into(),
-                        extra: v.size.map(bytes).unwrap_or_else(|| "—".into()).into(),
+                        extra: v
+                            .size
+                            .map(compact_size)
+                            .unwrap_or_else(|| "—".into())
+                            .into(),
                         value: if v.mounted_by.is_empty() {
                             if used {
                                 format!("{} linked", v.links).into()
                             } else {
-                                "—".into()
+                                "— (unused)".into()
                             }
                         } else {
                             v.mounted_by.as_str().into()
                         },
-                        last: age(&v.created).into(),
+                        last: calendar_date(&v.created).into(),
                         ..Default::default()
                     },
                     numeric(sort, v.size.unwrap_or_default(), v.links, &v.created),
@@ -494,16 +548,18 @@ impl Data {
         } else if page == 4 {
             for b in &self.builds {
                 let tone = match b.status.to_lowercase().as_str() {
-                    "completed" => 1,
+                    "completed" | "succeeded" => 1,
                     "running" => 2,
                     _ => 3,
                 };
+                let status = if tone == 1 { "Succeeded" } else { &b.status };
+                let cache = cache_percent(b);
                 if !(match filter {
                     1 => tone == 1,
                     2 => tone == 3,
                     3 => tone == 2,
                     _ => true,
-                }) || !matches(&query, &[&b.name, &b.ref_id, &b.status])
+                }) || !matches(&query, &[&b.name, &b.ref_id, &b.status, status])
                 {
                     continue;
                 }
@@ -512,18 +568,39 @@ impl Data {
                         key: b.ref_id.as_str().into(),
                         name: b.name.as_str().into(),
                         subtitle: b.ref_id.rsplit('/').next().unwrap_or("").into(),
-                        status: b.status.as_str().into(),
+                        status: status.into(),
                         tone,
                         info: b.ref_id.split('/').next().unwrap_or("").into(),
-                        extra: elapsed(duration(b)).into(),
-                        value: format!("{}/{}", b.cached_steps, b.total_steps).into(),
-                        last: age(&b.completed).into(),
+                        extra: build_time(duration(b)).into(),
+                        value: cache
+                            .map(|p| format!("{p:.0}%"))
+                            .unwrap_or_else(|| "—".into())
+                            .into(),
+                        hint: format!("{} of {} steps cached", b.cached_steps, b.total_steps)
+                            .into(),
+                        last: age(&b.completed, " ago").into(),
                         ..Default::default()
                     },
-                    numeric(sort, duration(b) as u64, b.cached_steps, &b.completed),
+                    if sort == 4 {
+                        cache.unwrap_or(-1.0)
+                    } else {
+                        numeric(sort, duration(b) as u64, b.cached_steps, &b.completed)
+                    },
                 );
             }
         }
+        // Size compact tables to their longest primary field before filtering.
+        let longest = match page {
+            1 => self
+                .images
+                .iter()
+                .map(|i| i.repository.chars().count())
+                .max(),
+            3 => self.volumes.iter().map(|v| v.name.chars().count()).max(),
+            4 => self.builds.iter().map(|b| b.name.chars().count()).max(),
+            _ => None,
+        };
+        view.set_name_length(longest.unwrap_or_default().min(256) as i32);
         if sort >= 0 {
             let desc = view.get_desc();
             rows.sort_by(|a, b| {
@@ -625,5 +702,57 @@ fn numeric(sort: i32, size: u64, count: usize, t: &str) -> f64 {
         _ => DateTime::parse_from_rfc3339(t)
             .map(|t| t.timestamp() as f64)
             .unwrap_or_default(),
+    }
+}
+
+#[cfg(test)]
+mod tests {
+    use super::*;
+
+    #[test]
+    fn format_resource_columns() {
+        assert_eq!(compact_size(300), "300 B");
+        assert_eq!(compact_size(8_400_000_000), "8.4 GB");
+        assert_eq!(compact_size(10_000_000), "10 MB");
+        assert_eq!(calendar_date("unknown"), "—");
+        assert_eq!(build_time(78), "1m 18s");
+        assert_eq!(build_time(28), "28s");
+        assert_eq!(cache_percent(&Build::default()), None);
+        assert_eq!(
+            cache_percent(&Build {
+                cached_steps: 3,
+                total_steps: 4,
+                ..Default::default()
+            }),
+            Some(75.0)
+        );
+    }
+
+    #[test]
+    fn each_visible_port_keeps_its_own_local_tcp_target() {
+        let port = |host: &str, public, private, protocol: &str| Port {
+            host: host.to_string(),
+            public,
+            private,
+            protocol: protocol.to_string(),
+        };
+        let ports = [
+            port("0.0.0.0", 8080, 80, "tcp"),
+            port("::", 8080, 80, "tcp"),
+            port("127.0.0.1", 8443, 443, "tcp"),
+            port("", 0, 5432, "tcp"),
+            port("0.0.0.0", 5353, 53, "udp"),
+        ];
+        let (port_text, labels) = port_labels(&ports, true);
+        assert_eq!(
+            port_text,
+            "8080:80, 127.0.0.1:8443:443, 5432/tcp, 5353:53/udp"
+        );
+        assert_eq!(labels.len(), 2);
+        assert_eq!(labels[0].binding, "0.0.0.0:8080:80/tcp");
+        assert_eq!(labels[1].binding, "127.0.0.1:8443:443/tcp");
+        assert_eq!(labels[1].offset, 9);
+        assert_eq!(labels[1].length, 18);
+        assert!(port_labels(&ports, false).1.is_empty());
     }
 }
