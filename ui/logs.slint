@@ -275,6 +275,7 @@ export component Logs inherits Rectangle {
     private property <[LogEntry]> feed: LogState.rows;
     private property <bool> wide: self.width >= (View.page == 2 ? 910px : 745px);
     private property <bool> narrow: self.width < 780px && View.page == 2;
+    private property <bool> stacked: self.width < 650px;
     private property <bool> toolbar: View.page == 2 ? LogState.global-tools : LogState.tools;
     private property <int> focus-serial: View.focus-serial;
     changed focus-serial => { if View.page == 2 { LogState.global-tools = true; } }
@@ -300,10 +301,13 @@ export component Logs inherits Rectangle {
 
     VerticalLayout {
         if root.toolbar: Rectangle {
-            height: View.page == 2 ? 34px : 30px;
+            height: root.stacked ? 53px : View.page == 2 ? 34px : 30px;
             background: Theme.toolbar;
-            HorizontalLayout {
-                padding-left: 6px; padding-right: 6px;
+            // Keep the same search editor across zoom changes, moving its row
+            // below the filters only when both groups no longer fit side by side.
+            selectors := HorizontalLayout {
+                x: 6px; y: 0px; width: self.preferred-width;
+                height: root.stacked ? 26px : parent.height;
                 spacing: root.narrow ? 1px : 3px;
                 cross-axis-alignment: center;
                 if View.page == 2: SourceChoice { width: root.narrow ? 119px : 158px; }
@@ -336,6 +340,13 @@ export component Logs inherits Rectangle {
                         : ["50 lines", "200 lines", "500 lines", "1000 lines"];
                     chosen(i) => { LogState.tail-index = i; LogState.fetch(true); }
                 }
+            }
+            HorizontalLayout {
+                x: root.stacked ? 6px : selectors.x + selectors.width + selectors.spacing;
+                y: root.stacked ? selectors.height : 0px;
+                width: parent.width - self.x - 6px; height: parent.height - self.y;
+                spacing: selectors.spacing;
+                cross-axis-alignment: center;
                 Field {
                     init => { self.focus(); }
                     private property <int> serial: View.focus-serial;
@@ -474,7 +485,7 @@ export component Logs inherits Rectangle {
         }
     }
     if LogState.notice != "": Rectangle {
-        x: parent.width - self.width - 12px; y: root.toolbar ? 38px : 6px;
+        x: parent.width - self.width - 12px; y: root.toolbar ? (root.stacked ? 57px : 38px) : 6px;
         width: min(root.width - 24px, notice.preferred-width + 20px);
         height: 24px;
         background: #273244; border-radius: 3px;

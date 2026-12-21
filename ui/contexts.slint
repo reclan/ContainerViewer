@@ -19,13 +19,17 @@ export component ContextPicker inherits FocusScope {
         if item.label == View.context && View.online == 1 { root.dismiss(); }
         else { View.switch-context(item.name); }
     }
-    changed cursor => {
-        let top = root.cursor * root.row-height;
-        if top < -list.content-y { list.content-y = -top; }
-        if top + root.row-height > list.visible-height - list.content-y {
-            list.content-y = list.visible-height - top - root.row-height;
+    function reveal-selection() {
+        if root.cursor < 0 || list.visible-height < root.row-height {
+            list.content-y = 0px;
+            return;
         }
+        let top = root.cursor * root.row-height;
+        let end = top + root.row-height;
+        let offset = clamp(-list.content-y, end - list.visible-height, top);
+        list.content-y = -clamp(offset, 0px, max(0px, list.content-height - list.visible-height));
     }
+    changed cursor => { root.reveal-selection(); }
     capture-key-pressed(e) => {
         if View.busy { return accept; }
         if e.text == Key.Escape || (e.modifiers.control && e.text == "k") { root.dismiss(); }
@@ -38,10 +42,11 @@ export component ContextPicker inherits FocusScope {
         accept
     }
 
-    TouchArea { clicked => { root.dismiss(); } }
+    TouchArea { clicked => { root.dismiss(); } scroll-event(_) => { accept } }
     Rectangle {
-        x: root.anchor; y: root.height - 26px - self.height;
-        width: 280px; height: contents.preferred-height;
+        x: clamp(root.anchor, 8px, root.width - self.width - 8px);
+        y: root.height - 26px - self.height;
+        width: 280px; height: min(root.height - 34px, contents.preferred-height);
         background: Theme.panel; border-width: 1px; border-color: Theme.line; border-radius: 5px;
         drop-shadow-color: Theme.dark ? #0009 : #10192830;
         drop-shadow-blur: 14px; drop-shadow-offset-y: 3px;
@@ -64,7 +69,9 @@ export component ContextPicker inherits FocusScope {
                 color: Theme.muted; font-size: 11.5px;
             }
             list := ScrollView {
-                height: min(View.contexts.length, 8) * root.row-height;
+                min-height: View.contexts.length > 0 ? root.row-height : 0px;
+                preferred-height: min(View.contexts.length, 8) * root.row-height;
+                changed visible-height => { root.reveal-selection(); }
                 content-width: self.visible-width;
                 content-height: View.contexts.length * root.row-height;
                 horizontal-scrollbar-policy: always-off;
@@ -105,11 +112,15 @@ export component ContextPicker inherits FocusScope {
                     }
                 }
             }
-            if View.context-error != "": HorizontalLayout {
-                padding-left: 6px; padding-right: 6px; padding-top: 3px; padding-bottom: 3px;
-                Label {
+            if View.context-error != "": ScrollView {
+                height: min(112px, details.preferred-height) + 6px;
+                content-width: self.visible-width;
+                content-height: details.preferred-height + 6px;
+                horizontal-scrollbar-policy: always-off;
+                details := Label {
+                    x: 6px; y: 3px; width: parent.visible-width - 20px;
+                    height: self.preferred-height;
                     text: View.context-error; color: Theme.red; wrap: word-wrap; font-size: 11px;
-                    max-height: 112px;
                 }
             }
             Rectangle { height: 1px; background: Theme.subtle; }

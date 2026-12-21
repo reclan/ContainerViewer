@@ -45,6 +45,9 @@ export global View {
     in-out property <bool> grouped: true;
     in-out property <int> interval: 5;
     in-out property <bool> compact;
+    in-out property <int> zoom: 100;
+    in-out property <bool> zoom-feedback;
+    callback change-zoom(int);
     in-out property <bool> maximized;
     in-out property <[string]> pages: ["Containers","Images","Logs","Volumes","Builds","Disk Usage"];
     in-out property <[Item]> rows;
