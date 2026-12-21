@@ -115,6 +115,66 @@ enum PageData {
     Builds(Vec<docker::Build>),
     Disk,
 }
+
+#[derive(Debug, PartialEq)]
+enum InspectorChange {
+    Keep,
+    Reload,
+    Close,
+}
+
+impl PageData {
+    // Use the complete result, since filters and folded groups can hide a
+    // resource that is still open in the inspector.
+    fn inspector_change(&self, previous: &Data, key: &str, force: bool) -> InspectorChange {
+        use InspectorChange::*;
+        if key.is_empty() {
+            return Keep;
+        }
+        let changed = match self {
+            Self::Containers(items) => {
+                let Some(item) = items.iter().find(|c| c.id == key) else {
+                    return Close;
+                };
+                previous
+                    .containers
+                    .iter()
+                    .find(|c| c.id == key)
+                    .is_none_or(|old| {
+                        old.state != item.state
+                            || old.started != item.started
+                            || old.health != item.health
+                            || old.name != item.name
+                    })
+            }
+            Self::Images(items) => {
+                let Some(item) = items.iter().find(|i| resources::image_ref(i) == key) else {
+                    return Close;
+                };
+                previous
+                    .images
+                    .iter()
+                    .find(|i| resources::image_ref(i) == key)
+                    != Some(item)
+            }
+            Self::Volumes(items) => {
+                let Some(item) = items.iter().find(|v| v.name == key) else {
+                    return Close;
+                };
+                previous.volumes.iter().find(|v| v.name == key) != Some(item)
+            }
+            Self::Builds(items) => {
+                let Some(item) = items.iter().find(|b| b.ref_id == key) else {
+                    return Close;
+                };
+                previous.builds.iter().find(|b| b.ref_id == key) != Some(item)
+            }
+            Self::Disk => return Keep,
+        };
+        if force || changed { Reload } else { Keep }
+    }
+}
+
 fn refresh(ui: &AppWindow, state: &State, force: bool) {
     let view = ui.global::<View>();
     if view.get_loading() && !force {
@@ -178,14 +238,39 @@ fn refresh(ui: &AppWindow, state: &State, force: bool) {
             match result {
                 Ok(items) => {
                     view.set_last_sync(chrono::Local::now().format("%H:%M:%S").to_string().into());
+                    let key = view.get_detail_key();
+                    match items.inspector_change(&data, &key, force) {
+                        InspectorChange::Close => operations::close_detail(ui),
+                        InspectorChange::Reload => {
+                            let tab = view.get_tab();
+                            if matches!(
+                                tab.as_str(),
+                                "Overview" | "Inspect" | "Mounts" | "Layers" | "Containers"
+                            ) || (page == 4 && tab == "Logs")
+                            {
+                                details::open(ui, &tab);
+                            }
+                        }
+                        InspectorChange::Keep => {}
+                    }
                     match items {
                         PageData::Containers(v) => {
+                            if let Some(c) = v.iter().find(|c| c.id == key.as_str()) {
+                                view.set_detail(c.name.as_str().into());
+                            }
                             data.containers = v;
                             if page == 2 || view.get_tab() == "Logs" {
                                 logs::refresh(ui, &data.containers, view.get_detail_key().as_str());
                             }
                         }
-                        PageData::Images(v) => data.images = v,
+                        PageData::Images(v) => {
+                            if let Some(i) =
+                                v.iter().find(|i| resources::image_ref(i) == key.as_str())
+                            {
+                                view.set_detail_id(resources::short(&i.id).into());
+                            }
+                            data.images = v;
+                        }
                         PageData::Volumes(v) => data.volumes = v,
                         PageData::Builds(v) => data.builds = v,
                         PageData::Disk => {}
@@ -238,7 +323,7 @@ fn main() -> anyhow::Result<()> {
         }
     }
     let state = State::default();
-    disk::init(&ui);
+    disk::init(&ui, &state);
     logs::init(&ui);
     macro_rules! listen{
         ($handler:ident,|$ui:ident,$data:ident $(,$arg:ident)*| $body:expr) => {{
@@ -252,14 +337,6 @@ fn main() -> anyhow::Result<()> {
     listen!(on_refresh, |win, data| {
         let v = win.global::<View>();
         if !v.get_loading() {
-            let tab = v.get_tab();
-            if matches!(
-                tab.as_str(),
-                "Overview" | "Inspect" | "Mounts" | "Layers" | "Containers"
-            ) || (v.get_page() == 4 && tab == "Logs")
-            {
-                details::open(&win, &tab);
-            }
             refresh(&win, &data, true);
         }
     });
@@ -302,4 +379,47 @@ fn main() -> anyhow::Result<()> {
     navigate(&ui, &state, 0);
     slint::run_event_loop()?;
     Ok(())
+}
+
+#[cfg(test)]
+mod tests {
+    use super::*;
+    #[test]
+    fn inspector_tracks_lifecycle_even_when_row_is_filtered_out() {
+        let container = docker::Container {
+            id: "one".into(),
+            state: "running".into(),
+            ..Default::default()
+        };
+        let previous = Data {
+            containers: vec![container.clone()],
+            ..Default::default()
+        };
+        let mut current = container;
+        current.status = "Up 2 minutes".into();
+        let unchanged = PageData::Containers(vec![current.clone()]);
+        assert_eq!(
+            unchanged.inspector_change(&previous, "one", false),
+            InspectorChange::Keep
+        );
+        assert_eq!(
+            unchanged.inspector_change(&previous, "one", true),
+            InspectorChange::Reload
+        );
+        current.state = "exited".into();
+        let stopped = PageData::Containers(vec![current]);
+        assert_eq!(
+            stopped.inspector_change(&previous, "one", false),
+            InspectorChange::Reload
+        );
+        let deleted = PageData::Containers(vec![]);
+        assert_eq!(
+            deleted.inspector_change(&previous, "one", true),
+            InspectorChange::Close
+        );
+        assert_eq!(
+            deleted.inspector_change(&previous, "", true),
+            InspectorChange::Keep
+        );
+    }
 }

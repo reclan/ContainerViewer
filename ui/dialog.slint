@@ -234,10 +234,11 @@ export component Modal inherits Rectangle {
     private property <bool> deleting: View.dialog == "delete";
     private property <bool> run: View.dialog == "run";
     private property <bool> settings: View.dialog == "settings";
+    private property <bool> working: View.busy && !root.settings;
     private property <bool> building: View.dialog == "build";
     private property <bool> exporting: View.dialog == "export";
     private property <bool> cloning: View.dialog == "clone";
-    private property <bool> ready: !View.busy
+    private property <bool> ready: !root.working
         && (!(root.building || root.exporting) || View.target != "")
         && (root.deleting || root.settings || root.building || View.input != "");
     // Don't commit changed preferences if the user cancels.
@@ -251,7 +252,7 @@ export component Modal inherits Rectangle {
         : View.dialog == "tag" ? "Tag image" : "Create volume";
 
     function close() {
-        if !View.busy { View.env = ""; View.dialog = ""; }
+        if !root.working { View.env = ""; View.dialog = ""; }
     }
     function submit() {
         if !root.ready { return; }
@@ -271,7 +272,7 @@ export component Modal inherits Rectangle {
         init => { if root.deleting || root.settings || root.exporting { self.focus(); } }
         capture-key-pressed(e) => {
             if e.text == Key.Escape { root.close(); return accept; }
-            if View.busy { return accept; }
+            if root.working { return accept; }
             if e.modifiers.control && e.text == Key.Return && !root.deleting { root.submit(); return accept; }
             reject
         }
@@ -308,7 +309,7 @@ export component Modal inherits Rectangle {
                     Label { text: root.title; font-size: 18px; font-weight: 680; horizontal-stretch: 1; }
                     Button {
                         flat: true; icon: @image-url("icons/x.svg"); tip: "Close";
-                        enabled: !View.busy; clicked => { root.close(); }
+                        enabled: !root.working; clicked => { root.close(); }
                     }
                 }
                 Rectangle { height: 1px; background: Theme.line; }
@@ -358,10 +359,10 @@ export component Modal inherits Rectangle {
                     padding-left: 21px; padding-right: 21px;
                     spacing: 9px;
                     cross-axis-alignment: center;
-                    if View.busy: Spinner { width: 18px; height: 18px; }
-                    if View.busy: Label { text: "Working…"; color: Theme.muted; }
+                    if root.working: Spinner { width: 18px; height: 18px; }
+                    if root.working: Label { text: "Working…"; color: Theme.muted; }
                     Rectangle { horizontal-stretch: 1; }
-                    Button { label: "Cancel"; enabled: !View.busy; clicked => { root.close(); } }
+                    Button { label: "Cancel"; enabled: !root.working; clicked => { root.close(); } }
                     Button {
                         label: View.confirm;
                         primary: true;
@@ -371,7 +372,7 @@ export component Modal inherits Rectangle {
                     }
                 }
             }
-            if View.busy: TouchArea { mouse-cursor: wait; }
+            if root.working: TouchArea { mouse-cursor: wait; }
         }
     }
 }

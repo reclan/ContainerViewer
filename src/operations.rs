@@ -5,6 +5,7 @@ use crate::{
 };
 use anyhow::{Context, Result, ensure};
 use slint::{ComponentHandle, Model};
+use std::collections::HashSet;
 
 pub fn close_detail(ui: &AppWindow) {
     logs::deactivate(ui);
@@ -82,6 +83,9 @@ fn dialog(ui: &AppWindow, kind: &str, key: &str, prompt: &str, confirm: &str) {
 
 pub fn handle(ui: &AppWindow, state: &State, action: &str, key: &str) {
     let v = ui.global::<View>();
+    if !v.get_dialog().is_empty() {
+        return;
+    }
     let page = v.get_page();
     match action {
         "back" => close_detail(ui),
@@ -133,7 +137,7 @@ pub fn handle(ui: &AppWindow, state: &State, action: &str, key: &str) {
                 .unwrap_or("/");
             details::browse(ui, parent, true);
         }
-        "terminal" => details::terminal(ui, key),
+        "terminal" if !v.get_busy() => details::terminal(ui, key),
         "copy" | "copy-id" => {
             let text = if action == "copy" {
                 key.to_string()
@@ -177,7 +181,7 @@ pub fn handle(ui: &AppWindow, state: &State, action: &str, key: &str) {
                         return;
                     };
                     let view = ui.global::<View>();
-                    if view.get_page() == 4 && view.get_dialog().is_empty() {
+                    if view.get_page() == 4 && !view.get_busy() && view.get_dialog().is_empty() {
                         dialog(
                             ui,
                             "build",
@@ -213,6 +217,7 @@ pub fn handle(ui: &AppWindow, state: &State, action: &str, key: &str) {
                     let view = ui.global::<View>();
                     if let Some(path) = path
                         && view.get_page() == 3
+                        && !view.get_busy()
                         && view.get_dialog().is_empty()
                     {
                         let Some(path) = path.to_str() else {
@@ -247,7 +252,13 @@ pub fn handle(ui: &AppWindow, state: &State, action: &str, key: &str) {
             "Enter the image reference, including an optional registry and tag.",
             "Pull",
         ),
-        "tag" => dialog(ui, action, key, &format!("Add a tag to {key}."), "Tag"),
+        "tag" => dialog(
+            ui,
+            action,
+            key,
+            &format!("Tag {key}. An existing tag will be reassigned to this image."),
+            "Tag",
+        ),
         "run" => {
             dialog(
                 ui,
@@ -275,9 +286,19 @@ pub fn handle(ui: &AppWindow, state: &State, action: &str, key: &str) {
             });
         }
         "delete" => {
+            if v.get_loading() || !v.get_error().is_empty() {
+                notice(ui, "Refresh the resource list before deleting.", true);
+                return;
+            }
             let d = state.borrow();
-            let ids = d.ids(key);
+            let mut ids = d.ids(key);
+            let mut seen = HashSet::new();
+            ids.retain(|id| seen.insert(id.clone()));
             if ids.is_empty() {
+                return;
+            }
+            if let Err(e) = preflight_delete(&d, page, &ids) {
+                notice(ui, &e.to_string(), true);
                 return;
             }
             let names = ids
@@ -334,8 +355,14 @@ pub fn handle(ui: &AppWindow, state: &State, action: &str, key: &str) {
             }
             drop(d);
             run(ui, state, "", move || {
-                for (id, verb) in jobs {
-                    docker::container_action(&id, &verb)?;
+                for (done, (id, verb)) in jobs.iter().enumerate() {
+                    docker::container_action(id, verb).with_context(|| {
+                        format!(
+                            "Updated {done} of {} containers. Failed to {verb} {}",
+                            jobs.len(),
+                            short(id)
+                        )
+                    })?;
                 }
                 Ok("Container state updated".to_owned())
             });
@@ -344,29 +371,103 @@ pub fn handle(ui: &AppWindow, state: &State, action: &str, key: &str) {
     }
 }
 
+fn preflight_delete(data: &crate::resources::Data, page: i32, ids: &[String]) -> Result<()> {
+    // Reject the whole selection before deleting any eligible members.
+    let selected: HashSet<_> = ids.iter().map(String::as_str).collect();
+    if page == 0 {
+        for c in data
+            .containers
+            .iter()
+            .filter(|c| selected.contains(c.id.as_str()))
+        {
+            ensure!(
+                !matches!(c.state.as_str(), "running" | "paused" | "restarting"),
+                "Stop {} before deleting. No containers were removed.",
+                c.name
+            );
+        }
+    } else if page == 3 {
+        for v in data
+            .volumes
+            .iter()
+            .filter(|v| selected.contains(v.name.as_str()))
+        {
+            ensure!(
+                v.links == 0,
+                "{} is in use. No volumes were removed.",
+                v.name
+            );
+        }
+    }
+    Ok(())
+}
+
+fn delete_batch(target: &str, mut remove: impl FnMut(&str) -> Result<String>) -> Result<String> {
+    let total = target.lines().count();
+    ensure!(total > 0, "No resources selected.");
+    for (done, id) in target.lines().enumerate() {
+        remove(id).with_context(|| {
+            format!("Deleted {done} of {total}. Select the remaining resources again to retry. Failed to delete {id}")
+        })?;
+    }
+    Ok("Deleted selected resources".into())
+}
+
+// All mutations, including disk cleanup, acquire this guard on the UI thread.
+pub(crate) fn begin_mutation(ui: &AppWindow) -> bool {
+    let view = ui.global::<View>();
+    if view.get_busy() {
+        return false;
+    }
+    view.set_busy(true);
+    true
+}
+
 fn run(
     ui: &AppWindow,
     state: &State,
     kind: &str,
     job: impl FnOnce() -> Result<String> + Send + 'static,
 ) {
+    if !begin_mutation(ui) {
+        return;
+    }
     let v = ui.global::<View>();
     let state = state.clone();
     let kind = kind.to_string();
-    v.set_busy(true);
-    v.set_reason("".into());
+    let page = v.get_page();
+    let target = v.get_target();
+    if !kind.is_empty() {
+        v.set_reason("".into());
+    }
     work(ui, job, move |ui, result| {
         let v = ui.global::<View>();
         v.set_busy(false);
-        match result {
-            Ok(message) => {
-                v.set_dialog("".into());
-                v.set_env("".into());
-                state.borrow_mut().selected.clear();
-                if kind == "delete" {
+        let owns_dialog = !kind.is_empty()
+            && v.get_page() == page
+            && v.get_dialog() == kind.as_str()
+            && v.get_target() == target;
+        // A batch may already have changed the engine even if a later step failed.
+        // Discard its confirmation and require a fresh selection after refreshing.
+        if owns_dialog && (result.is_ok() || kind == "delete") {
+            v.set_dialog("".into());
+            v.set_target("".into());
+            v.set_env("".into());
+            if kind == "delete" {
+                let mut data = state.borrow_mut();
+                for id in target.lines() {
+                    data.selected.remove(id);
+                }
+                data.render(ui);
+                drop(data);
+                if result.is_ok() && target.lines().any(|id| v.get_detail_key() == id) {
                     close_detail(ui);
                 }
-                if kind == "run" {
+            }
+        }
+        match result {
+            Ok(message) => {
+                if owns_dialog && kind == "run" {
                     navigate(ui, &state, 0)
                 } else {
                     refresh(ui, &state, true)
@@ -374,7 +475,7 @@ fn run(
                 notice(ui, &message, false);
             }
             Err(e) => {
-                if !kind.is_empty() && v.get_dialog() == kind.as_str() {
+                if owns_dialog && kind != "delete" {
                     v.set_reason(format!("{e:#}").into());
                 } else {
                     notice(ui, &format!("{e:#}"), true);
@@ -420,7 +521,7 @@ fn parse_run(ports: &str, mounts: &str, command: &str) -> Result<docker::RunOpti
 
 pub fn submit(ui: &AppWindow, state: &State) {
     let v = ui.global::<View>();
-    if v.get_busy() {
+    if v.get_busy() && v.get_dialog() != "settings" {
         return;
     }
     let kind = v.get_dialog();
@@ -434,16 +535,13 @@ pub fn submit(ui: &AppWindow, state: &State) {
             state.borrow_mut().render(ui);
         }
         "delete" => run(ui, state, &kind, move || {
-            for id in target.lines() {
-                match page {
-                    0 => docker::container_action(id, "delete"),
-                    1 => docker::remove_image(id),
-                    3 => docker::remove_volume(id),
-                    4 => docker::remove_build(id),
-                    _ => anyhow::bail!("Invalid resource."),
-                }?;
-            }
-            Ok("Deleted selected resources".into())
+            delete_batch(&target, |id| match page {
+                0 => docker::container_action(id, "delete"),
+                1 => docker::remove_image(id),
+                3 => docker::remove_volume(id),
+                4 => docker::remove_build(id),
+                _ => anyhow::bail!("Invalid resource."),
+            })
         }),
         "run" => {
             let mut config = match parse_run(&v.get_ports(), &v.get_mounts(), &v.get_command()) {
@@ -494,6 +592,51 @@ pub fn submit(ui: &AppWindow, state: &State) {
 #[cfg(test)]
 mod tests {
     use super::*;
+
+    #[test]
+    fn preflight_rejects_mixed_live_and_stopped_containers() {
+        let mut data = crate::resources::Data::default();
+        data.containers.push(docker::Container {
+            id: "stopped".into(),
+            state: "exited".into(),
+            ..Default::default()
+        });
+        data.containers.push(docker::Container {
+            id: "app".into(),
+            name: "app".into(),
+            ..Default::default()
+        });
+        let ids = ["stopped".into(), "app".into()];
+        for state in ["running", "paused", "restarting"] {
+            data.containers[1].state = state.into();
+            assert!(preflight_delete(&data, 0, &ids).is_err());
+            assert!(preflight_delete(&data, 0, &ids[..1]).is_ok());
+        }
+        data.volumes.push(docker::Volume {
+            name: "app".into(),
+            links: 1,
+            ..Default::default()
+        });
+        assert!(preflight_delete(&data, 3, &ids).is_err());
+    }
+
+    #[test]
+    fn deletion_stops_at_failure_and_reports_progress_and_target() {
+        let mut attempted = vec![];
+        let error = delete_batch("first\nfailed\nlast", |id| {
+            attempted.push(id.to_owned());
+            ensure!(id != "failed", "volume in use");
+            Ok(String::new())
+        })
+        .unwrap_err();
+        assert_eq!(attempted, ["first", "failed"]);
+        let message = format!("{error:#}");
+        assert!(message.contains("Deleted 1 of 3"));
+        assert!(message.contains("failed: volume in use"));
+        assert!(delete_batch("", |_| panic!("unexpected Docker call")).is_err());
+        assert!(delete_batch("remaining", |_| Ok(String::new())).is_ok());
+    }
+
     #[test]
     fn run_arguments() {
         let cfg = parse_run(

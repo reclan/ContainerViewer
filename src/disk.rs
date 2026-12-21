@@ -1,5 +1,5 @@
 //! Disk accounting and the explicitly confirmed, category-specific Docker prune actions.
-use crate::{AppWindow, DiskBucket, DiskEntry, DiskState, docker};
+use crate::{AppWindow, DiskBucket, DiskEntry, DiskState, State, View, docker, operations, work};
 use chrono::{DateTime, Local};
 use slint::{ComponentHandle, Model, ModelRc, SharedString, VecModel};
 
@@ -141,7 +141,7 @@ fn render(ui: &AppWindow, mut data: Vec<docker::DiskCategory>) {
 
 pub fn refresh(ui: &AppWindow) {
     let state = ui.global::<DiskState>();
-    if state.get_busy() || state.get_stage() != 0 {
+    if ui.global::<View>().get_busy() || state.get_busy() || state.get_stage() != 0 {
         return;
     }
     state.set_busy(true);
@@ -178,9 +178,12 @@ fn reclaimed(output: &str) -> Option<&str> {
     })
 }
 
-fn prune(ui: &AppWindow) {
+fn prune(ui: &AppWindow, app: &State) {
     let state = ui.global::<DiskState>();
-    if state.get_busy()
+    let view = ui.global::<View>();
+    if view.get_page() != 5
+        || !view.get_dialog().is_empty()
+        || state.get_busy()
         || state.get_stage() != 2
         || !state.get_loaded()
         || !state.get_error().is_empty()
@@ -204,7 +207,7 @@ fn prune(ui: &AppWindow) {
     .into_iter()
     .filter(|(checked, ..)| *checked)
     .collect();
-    if jobs.is_empty() {
+    if jobs.is_empty() || !operations::begin_mutation(ui) {
         return;
     }
 
@@ -214,30 +217,39 @@ fn prune(ui: &AppWindow) {
     state.set_failed(false);
     state.set_progress("Starting cleanup…".into());
     let weak = ui.as_weak();
-    std::thread::spawn(move || {
-        let mut failure = None;
-        let mut amounts = Vec::new();
-        for (i, (_, kind, title)) in jobs.iter().enumerate() {
-            let status = format!("Removing {title}…   {} of {}", i + 1, jobs.len());
-            let _ = weak.upgrade_in_event_loop(move |ui| {
-                ui.global::<DiskState>().set_progress(status.into());
-            });
-            match docker::prune(kind) {
-                Ok(output) => {
-                    if let Some(amount) = reclaimed(&output) {
-                        amounts.push(format!("{amount} from {title}"));
+    let app = app.clone();
+    work(
+        ui,
+        move || {
+            let mut failure = None;
+            let mut amounts = Vec::new();
+            for (i, (_, kind, title)) in jobs.iter().enumerate() {
+                let status = format!("Removing {title}…   {} of {}", i + 1, jobs.len());
+                let _ = weak.upgrade_in_event_loop(move |ui| {
+                    let disk = ui.global::<DiskState>();
+                    if !disk.get_progress().is_empty() {
+                        disk.set_progress(status.into());
+                    }
+                });
+                match docker::prune(kind) {
+                    Ok(output) => {
+                        if let Some(amount) = reclaimed(&output) {
+                            amounts.push(format!("{amount} from {title}"));
+                        }
+                    }
+                    Err(e) => {
+                        failure = Some(format!(
+                            "Cleanup stopped after {i} of {} steps. Could not remove {title}. {e}",
+                            jobs.len()
+                        ));
+                        break;
                     }
                 }
-                Err(e) => {
-                    failure = Some(format!(
-                        "Cleanup stopped after {i} of {} steps. Could not remove {title}. {e}",
-                        jobs.len()
-                    ));
-                    break;
-                }
             }
-        }
-        let _ = weak.upgrade_in_event_loop(move |ui| {
+            (failure, amounts)
+        },
+        move |ui, (failure, amounts)| {
+            ui.global::<View>().set_busy(false);
             let state = ui.global::<DiskState>();
             state.set_busy(false);
             state.set_progress("".into());
@@ -250,12 +262,14 @@ fn prune(ui: &AppWindow) {
                 }
             });
             state.set_message(message.into());
-            refresh(&ui);
-        });
-    });
+            // The user may have navigated to another list during cleanup.
+            // Replace any in-flight pre-cleanup read of the currently visible page.
+            crate::refresh(ui, &app, true);
+        },
+    );
 }
 
-pub fn init(ui: &AppWindow) {
+pub fn init(ui: &AppWindow, app: &State) {
     let state = ui.global::<DiskState>();
     let weak = ui.as_weak();
     state.on_filter(move || {
@@ -264,9 +278,10 @@ pub fn init(ui: &AppWindow) {
         }
     });
     let weak = ui.as_weak();
+    let app = app.clone();
     state.on_prune(move || {
         if let Some(ui) = weak.upgrade() {
-            prune(&ui);
+            prune(&ui, &app);
         }
     });
     let weak = ui.as_weak();

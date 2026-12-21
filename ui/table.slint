@@ -45,7 +45,7 @@ component Actions inherits HorizontalLayout { cross-axis-alignment: center;
     }
     Tool {
         icon: @image-url("icons/trash-2.svg"); tip: "Delete"; danger: true;
-        enabled: !View.busy && !(View.page == 0 && (root.entry.running || root.entry.paused));
+        enabled: !View.busy && !View.loading && View.error == "" && !(View.page == 0 && (root.entry.running || root.entry.paused));
         clicked => { View.action("delete", root.entry.key); }
     }
 }
@@ -171,7 +171,7 @@ component Row inherits Rectangle {
             MenuItem { title: "Inspect"; activated => { View.action("Inspect",root.item.key); } }
             MenuItem { title: "Copy container ID"; activated => { View.action("copy",root.item.key); } }
             MenuSeparator {}
-            MenuItem { title: "Delete…"; enabled: !root.item.running && !root.item.paused && !View.busy; activated => { View.action("delete",root.item.key); } }
+            MenuItem { title: "Delete…"; enabled: !root.item.running && !root.item.paused && !View.busy && !View.loading && View.error == ""; activated => { View.action("delete",root.item.key); } }
         }
     }
     if !root.header && (!root.containers || root.item.group): ContextMenuArea {
@@ -212,10 +212,10 @@ component Toolbar inherits HorizontalLayout { cross-axis-alignment: center;
     }
     if View.selected > 0: HorizontalLayout { cross-axis-alignment: center;
         spacing: 8px;
-        if View.page == 0: Button { label: "Start"; icon: @image-url("icons/play.svg"); height: 30px; clicked => { View.action("start",""); } }
-        if View.page == 0: Button { label: "Stop"; icon: @image-url("icons/square.svg"); height: 30px; clicked => { View.action("stop",""); } }
-        if View.page == 0: Button { label: "Restart"; icon: @image-url("icons/rotate-cw.svg"); height: 30px; clicked => { View.action("restart",""); } }
-        Button { label: "Delete"; danger: true; icon: @image-url("icons/trash-2.svg"); height: 30px; clicked => { View.action("delete",""); } }
+        if View.page == 0: Button { enabled: !View.busy; label: "Start"; icon: @image-url("icons/play.svg"); height: 30px; clicked => { View.action("start",""); } }
+        if View.page == 0: Button { enabled: !View.busy; label: "Stop"; icon: @image-url("icons/square.svg"); height: 30px; clicked => { View.action("stop",""); } }
+        if View.page == 0: Button { enabled: !View.busy; label: "Restart"; icon: @image-url("icons/rotate-cw.svg"); height: 30px; clicked => { View.action("restart",""); } }
+        Button { enabled: !View.busy && !View.loading && View.error == ""; label: "Delete"; danger: true; icon: @image-url("icons/trash-2.svg"); height: 30px; clicked => { View.action("delete",""); } }
         Button { icon: @image-url("icons/x.svg"); tip: "Deselect"; flat: true; height: 30px; clicked => { View.action("clear",""); } }
     }
 }

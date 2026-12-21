@@ -1,5 +1,6 @@
 import { ScrollView, ListView, Spinner } from "std-widgets.slint";
 import { Theme } from "theme.slint";
+import { View } from "state.slint";
 import { Label, Field } from "controls.slint";
 
 export struct DiskEntry {
@@ -224,7 +225,7 @@ component Summary inherits Card {
                 label: "Reclaim space";
                 primary: true;
                 icon: @image-url("icons/trash-2.svg");
-                enabled: DiskState.progress == "" && DiskState.error == "" && DiskState.stage == 0;
+                enabled: !View.busy && !DiskState.busy && DiskState.error == "" && DiskState.stage == 0;
                 clicked => { DiskState.open-cleanup(); }
             }
         }
@@ -542,7 +543,7 @@ component CleanupDialog inherits Rectangle {
                     width: 176px;
                     label: "Delete permanently";
                     danger: true;
-                    enabled: root.count > 0 && !DiskState.busy && (!DiskState.volumes || DiskState.acknowledged);
+                    enabled: root.count > 0 && !View.busy && !DiskState.busy && (!DiskState.volumes || DiskState.acknowledged);
                     clicked => { DiskState.prune(); }
                 }
                 // A double click on Review must never confirm the deletion.
@@ -550,7 +551,7 @@ component CleanupDialog inherits Rectangle {
                     width: 104px;
                     label: root.review ? "Cancel" : "Review";
                     primary: !root.review;
-                    enabled: root.review || (root.count > 0 && !DiskState.busy);
+                    enabled: root.review || (root.count > 0 && !View.busy && !DiskState.busy);
                     clicked => { DiskState.stage = root.review ? 0 : 2; }
                 }
             }
@@ -599,11 +600,11 @@ export component DiskUsage inherits Rectangle {
         }
         if !DiskState.loaded: Rectangle {
             vertical-stretch: 1;
-            if DiskState.busy: VerticalLayout {
+            if DiskState.busy || View.busy: VerticalLayout {
                 alignment: center;
                 spacing: 12px;
                 Spinner { width: 28px; height: 28px; cross-axis-self-alignment: center; }
-                Label { text: "Calculating Docker disk usage…"; color: Theme.muted; horizontal-alignment: center; }
+                Label { text: View.busy ? "Waiting for the current Docker operation…" : "Calculating Docker disk usage…"; color: Theme.muted; horizontal-alignment: center; }
             }
         }
         if DiskState.loaded && DiskState.selected < 0: Overview {}
