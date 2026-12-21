@@ -1,3 +1,4 @@
+// Modified for ContainerViewer to support core X11 input without XInput2.
 use std::cell::{Cell, RefCell};
 use std::collections::{HashMap, VecDeque};
 use std::os::raw::{c_char, c_int, c_long, c_ulong};
@@ -50,7 +51,7 @@ pub struct EventProcessor {
     pub ime_event_receiver: ImeEventReceiver,
     pub randr_event_offset: u8,
     pub devices: RefCell<HashMap<DeviceId, Device>>,
-    pub xi2ext: ExtensionInformation,
+    pub xi2ext: Option<ExtensionInformation>,
     pub xkbext: ExtensionInformation,
     pub target: RootAEL,
     pub xkb_context: Context,
@@ -204,11 +205,55 @@ impl EventProcessor {
 
                 self.xinput_key_input(xev.as_mut(), state, &mut callback);
             },
+            // Legacy servers such as nxagent only deliver core pointer and focus events.
+            xlib::FocusIn | xlib::FocusOut if self.xi2ext.is_none() => {
+                let focus: &xlib::XFocusChangeEvent = xev.as_ref();
+                let window = focus.window as xproto::Window;
+                if matches!(focus.mode, xlib::NotifyGrab | xlib::NotifyUngrab)
+                    || !self.window_exists(window)
+                {
+                    return;
+                }
+
+                // Reuse the normal IME, pressed-key and modifier transitions. Core focus
+                // events have neither a timestamp nor a pointer position.
+                let conn = &Self::window_target(&self.target).xconn;
+                let mut event = XIFocusInEvent {
+                    event: focus.window,
+                    time: conn.timestamp() as _,
+                    deviceid: util::VIRTUAL_CORE_KEYBOARD.into(),
+                    ..Default::default()
+                };
+                if event_type == xlib::FocusIn {
+                    if let Some(pos) = conn
+                        .xcb_connection()
+                        .query_pointer(window)
+                        .ok()
+                        .and_then(|cookie| cookie.reply().ok())
+                    {
+                        event.event_x = pos.win_x.into();
+                        event.event_y = pos.win_y.into();
+                    }
+                    self.xinput2_focused(&event, &mut callback);
+                } else if self.active_window == Some(window) {
+                    self.xinput2_unfocused(&event, &mut callback);
+                }
+            },
+            xlib::MotionNotify
+            | xlib::EnterNotify
+            | xlib::LeaveNotify
+            | xlib::ButtonPress
+            | xlib::ButtonRelease
+                if self.xi2ext.is_none() =>
+            {
+                self.core_pointer_event(xev, &mut callback);
+            },
             xlib::GenericEvent => {
+                let Some(xi2ext) = self.xi2ext else { return };
                 let wt = Self::window_target(&self.target);
                 let xev: GenericEventCookie =
                     match GenericEventCookie::from_event(wt.xconn.clone(), *xev) {
-                        Some(xev) if xev.extension() == self.xi2ext.major_opcode => xev,
+                        Some(xev) if xev.extension() == xi2ext.major_opcode => xev,
                         _ => return,
                     };
 
@@ -1044,11 +1089,72 @@ impl EventProcessor {
         callback(&self.target, event);
     }
 
+    fn core_pointer_event<T: 'static, F>(&mut self, xev: &XEvent, mut callback: F)
+    where
+        F: FnMut(&RootAEL, Event<T>),
+    {
+        let ty = xev.get_type();
+        let (window, time, state, x, y) = match ty {
+            xlib::MotionNotify => {
+                let ev: &xlib::XMotionEvent = xev.as_ref();
+                (ev.window, ev.time, ev.state, ev.x, ev.y)
+            },
+            xlib::EnterNotify | xlib::LeaveNotify => {
+                let ev: &xlib::XCrossingEvent = xev.as_ref();
+                (ev.window, ev.time, ev.state, ev.x, ev.y)
+            },
+            _ => {
+                let ev: &xlib::XButtonEvent = xev.as_ref();
+                (ev.window, ev.time, ev.state, ev.x, ev.y)
+            },
+        };
+        let window = window as xproto::Window;
+        if !self.window_exists(window) {
+            return;
+        }
+
+        let window_id = mkwid(window);
+        let device_id = mkdid(util::VIRTUAL_CORE_POINTER);
+        Self::window_target(&self.target).xconn.set_timestamp(time as _);
+        if self.active_window == Some(window) {
+            self.update_mods_from_core_event(window_id, state as u16, &mut callback);
+        }
+
+        if ty == xlib::LeaveNotify {
+            let event = WindowEvent::CursorLeft { device_id };
+            callback(&self.target, Event::WindowEvent { window_id, event });
+            return;
+        }
+        if ty == xlib::EnterNotify {
+            let event = WindowEvent::CursorEntered { device_id };
+            callback(&self.target, Event::WindowEvent { window_id, event });
+        }
+        let position = PhysicalPosition::new(f64::from(x), f64::from(y));
+        let moved = self.with_window(window, |win| {
+            util::maybe_change(&mut win.shared_state_lock().cursor_pos, (position.x, position.y))
+        });
+        if ty == xlib::EnterNotify || moved == Some(true) {
+            let event = WindowEvent::CursorMoved { device_id, position };
+            callback(&self.target, Event::WindowEvent { window_id, event });
+        }
+
+        if ty == xlib::ButtonPress || ty == xlib::ButtonRelease {
+            let ev: &xlib::XButtonEvent = xev.as_ref();
+            // The server sends a press/release pair for a single wheel notch.
+            let state = match (ty, ev.button) {
+                (xlib::ButtonPress, _) => ElementState::Pressed,
+                (_, 4..=7) => return,
+                _ => ElementState::Released,
+            };
+            self.button_input(window_id, device_id, ev.button, state, callback);
+        }
+    }
+
     fn xinput2_button_input<T: 'static, F>(
         &self,
         event: &XIDeviceEvent,
         state: ElementState,
-        mut callback: F,
+        callback: F,
     ) where
         F: FnMut(&RootAEL, Event<T>),
     {
@@ -1064,7 +1170,20 @@ impl EventProcessor {
             return;
         }
 
-        let event = match event.detail as u32 {
+        self.button_input(window_id, device_id, event.detail as u32, state, callback);
+    }
+
+    fn button_input<T: 'static, F>(
+        &self,
+        window_id: crate::window::WindowId,
+        device_id: crate::event::DeviceId,
+        detail: u32,
+        state: ElementState,
+        mut callback: F,
+    ) where
+        F: FnMut(&RootAEL, Event<T>),
+    {
+        let event = match detail {
             xlib::Button1 => {
                 WindowEvent::MouseInput { device_id, state, button: MouseButton::Left }
             },
@@ -1082,7 +1201,7 @@ impl EventProcessor {
             // special-case these button presses.
             4..=7 => WindowEvent::MouseWheel {
                 device_id,
-                delta: match event.detail {
+                delta: match detail {
                     4 => MouseScrollDelta::LineDelta(0.0, 1.0),
                     5 => MouseScrollDelta::LineDelta(0.0, -1.0),
                     6 => MouseScrollDelta::LineDelta(1.0, 0.0),

@@ -1,6 +1,6 @@
 [package]
 name = "container-viewer"
-version = "0.1.0"
+version = "0.1.1"
 edition = "2024"
 rust-version = "1.95"
 description = "A native Linux desktop client for Docker Engine"
@@ -29,3 +29,7 @@ debug = 0
 
 [profile.release]
 strip = "debuginfo"
+
+[patch.crates-io]
+# X2Go on DGX OS provides XInput 1.3, so winit needs core X11 input events.
+winit = { path = "vendor/winit" }

@@ -38,6 +38,8 @@ doc="$stage/usr/share/doc/container-viewer"
 install -Dm644 README.md "$doc/README.md"
 install -m644 ui/fonts/*-OFL.txt "$doc"
 install -m644 ui/icons/LICENSE "$doc/Lucide-LICENSE"
+install -m644 vendor/winit/LICENSE "$doc/winit-LICENSE"
+install -m644 vendor/winit/CHANGES.md "$doc/winit-CHANGES.md"
 size=$(du -sk "$stage/usr" | cut -f1)
 mkdir -p "$stage/DEBIAN"
 cat > "$stage/DEBIAN/control" <<CONTROL

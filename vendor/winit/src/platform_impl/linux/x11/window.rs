@@ -1,3 +1,4 @@
+// Modified for ContainerViewer to support core X11 input without XInput2.
 use std::ffi::CString;
 use std::mem::replace;
 use std::os::raw::*;
@@ -261,7 +262,7 @@ impl UnownedWindow {
             use xproto::EventMask;
 
             let mut aux = xproto::CreateWindowAux::new();
-            let event_mask = EventMask::EXPOSURE
+            let mut event_mask = EventMask::EXPOSURE
                 | EventMask::STRUCTURE_NOTIFY
                 | EventMask::VISIBILITY_CHANGE
                 | EventMask::KEY_PRESS
@@ -271,6 +272,11 @@ impl UnownedWindow {
                 | EventMask::BUTTON_RELEASE
                 | EventMask::POINTER_MOTION
                 | EventMask::PROPERTY_CHANGE;
+            if xconn.xi2ext.is_none() {
+                event_mask |= EventMask::FOCUS_CHANGE
+                    | EventMask::ENTER_WINDOW
+                    | EventMask::LEAVE_WINDOW;
+            }
 
             aux = aux.event_mask(event_mask).border_pixel(0);
 
@@ -489,19 +495,20 @@ impl UnownedWindow {
             );
             leap!(result).ignore_error();
 
-            // Select XInput2 events
-            let mask = xinput::XIEventMask::MOTION
-                | xinput::XIEventMask::BUTTON_PRESS
-                | xinput::XIEventMask::BUTTON_RELEASE
-                | xinput::XIEventMask::ENTER
-                | xinput::XIEventMask::LEAVE
-                | xinput::XIEventMask::FOCUS_IN
-                | xinput::XIEventMask::FOCUS_OUT
-                | xinput::XIEventMask::TOUCH_BEGIN
-                | xinput::XIEventMask::TOUCH_UPDATE
-                | xinput::XIEventMask::TOUCH_END;
-            leap!(xconn.select_xinput_events(window.xwindow, super::ALL_MASTER_DEVICES, mask))
-                .ignore_error();
+            if xconn.xi2ext.is_some() {
+                let mask = xinput::XIEventMask::MOTION
+                    | xinput::XIEventMask::BUTTON_PRESS
+                    | xinput::XIEventMask::BUTTON_RELEASE
+                    | xinput::XIEventMask::ENTER
+                    | xinput::XIEventMask::LEAVE
+                    | xinput::XIEventMask::FOCUS_IN
+                    | xinput::XIEventMask::FOCUS_OUT
+                    | xinput::XIEventMask::TOUCH_BEGIN
+                    | xinput::XIEventMask::TOUCH_UPDATE
+                    | xinput::XIEventMask::TOUCH_END;
+                leap!(xconn.select_xinput_events(window.xwindow, super::ALL_MASTER_DEVICES, mask))
+                    .ignore_error();
+            }
 
             // Set visibility (map window)
             if window_attrs.visible {

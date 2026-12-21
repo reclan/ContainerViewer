@@ -1,3 +1,4 @@
+// Modified for ContainerViewer to support core X11 input without XInput2.
 use std::collections::HashMap;
 use std::error::Error;
 use std::sync::atomic::{AtomicU32, Ordering};
@@ -9,7 +10,9 @@ use crate::window::CursorIcon;
 use super::atoms::Atoms;
 use super::ffi;
 use super::monitor::MonitorHandle;
-use x11rb::connection::Connection;
+use x11rb::connection::{Connection, RequestConnection};
+use x11rb::protocol::xinput::{self, ConnectionExt as _};
+use x11rb::x11_utils::ExtensionInformation;
 use x11rb::protocol::randr::ConnectionExt as _;
 use x11rb::protocol::xproto::{self, ConnectionExt};
 use x11rb::resource_manager;
@@ -23,6 +26,7 @@ pub struct XConnection {
     // TODO(notgull): I'd like to remove this, but apparently Xlib and Xinput2 are tied together
     // for some reason.
     pub xinput2: ffi::XInput2,
+    pub xi2ext: Option<ExtensionInformation>,
 
     pub display: *mut ffi::Display,
 
@@ -113,6 +117,25 @@ impl XConnection {
             .reply()
             .expect("failed to query XRandR version");
 
+        // Ask using the original XInput protocol first. Sending XIQueryVersion
+        // to nxagent can also leave an asynchronous BadRequest in Xlib.
+        let xi2ext = xcb
+            .extension_information(xinput::X11_EXTENSION_NAME)
+            .ok()
+            .flatten()
+            .filter(|_| {
+                xcb.xinput_get_extension_version(xinput::X11_EXTENSION_NAME.as_bytes())
+                    .ok()
+                    .and_then(|request| request.reply().ok())
+                    .is_some_and(|v| v.present && (v.server_major, v.server_minor) >= (2, 2))
+            })
+            .filter(|_| {
+                xcb.xinput_xi_query_version(2, 3)
+                    .ok()
+                    .and_then(|request| request.reply().ok())
+                    .is_some_and(|v| (v.major_version, v.minor_version) >= (2, 2))
+            });
+
         let xsettings_screen = Self::new_xsettings_screen(&xcb, default_screen);
         if xsettings_screen.is_none() {
             tracing::warn!("error setting XSETTINGS; Xft options won't reload automatically")
@@ -128,6 +151,7 @@ impl XConnection {
             xlib,
             xcursor,
             xinput2,
+            xi2ext,
             display,
             xcb: Some(xcb),
             atoms: Box::new(atoms),
