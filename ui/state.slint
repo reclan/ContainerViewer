@@ -3,7 +3,7 @@ export struct PortLabel { offset: int, length: int, binding: string }
 export struct Item {
     key: string, name: string, subtitle: string, status: string, tone: int,
     info: string, extra: string, value: string, last: string,
-    group: bool, child: bool, expanded: bool, selected: bool,
+    group: bool, child: bool, expanded: bool, selected: bool, partial: bool,
     running: bool, paused: bool, ports: [PortLabel], hint: string
 }
 
@@ -63,6 +63,10 @@ export global View {
     in-out property <int> name-length;
     in-out property <int> selected;
     in-out property <bool> all-selected;
+    in-out property <int> selected-in-use;
+    in-out property <bool> deleting-selection;
+    in-out property <string> image-usage;
+    in-out property <float> image-usage-ratio;
     in-out property <string> summary;
     in-out property <string> detail;
     in-out property <string> detail-id;

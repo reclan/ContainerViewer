@@ -52,6 +52,30 @@ if [ "$CONTAINER_VIEWER_CLI_TEST" = "confirmation_stays_on_original_context" ]; 
     fi
     [ "$DOCKER_CONTEXT" = "first" ] || exit 3
 fi
+if [ "$CONTAINER_VIEWER_CLI_TEST" = "image_usage_counts_stopped_containers_by_full_id" ]; then
+    case "$1 $2" in
+        'image ls') printf '%s\n' \
+            '{"ID":"sha256:abcdef0123451111","Repository":"app","Tag":"old","Containers":"N/A"}' \
+            '{"ID":"sha256:abcdef0123451111","Repository":"mirror","Tag":"v1","Containers":"N/A"}' \
+            '{"ID":"sha256:abcdef0123452222","Repository":"app","Tag":"latest","Containers":"N/A"}' \
+            '{"ID":"sha256:abcdef0123453333","Containers":"3"}' ;;
+        'container ls') printf 'abc Up\ndef Exited (0)\nghi Up\n' ;;
+        'container inspect') printf '%s\n' '[
+            {"Id":"abc","Image":"abcdef0123451111","State":{"Status":"running"}},
+            {"Id":"def","Image":"sha256:abcdef0123451111","State":{"Status":"exited"},"Config":{"Image":"app:latest"}},
+            {"Id":"ghi","Image":"sha256:abcdef0123453333","State":{"Status":"running"}}
+        ]' ;;
+        *) exit 9 ;;
+    esac
+    exit 0
+fi
+if [ "$CONTAINER_VIEWER_CLI_TEST" = "image_usage_reuses_reported_counts_across_tags" ]; then
+    [ "$1 $2" = "image ls" ] || exit 9
+    printf '%s\n' '{"ID":"sha256:abc","Tag":"one","Containers":"N/A"}' \
+        '{"ID":"sha256:abc","Tag":"two","Containers":2}' \
+        '{"ID":"sha256:def","Containers":0}'
+    exit 0
+fi
 case "$1 $2" in
     'volume ls') printf 'external\n' ;;
     'system df') exit 1 ;;
@@ -262,6 +286,56 @@ fn volume_inventory_survives_unavailable_disk_usage() {
             "inspect",
             "--",
             "abc",
+        ]);
+    });
+}
+
+#[test]
+fn image_usage_counts_stopped_containers_by_full_id() {
+    isolated("image_usage_counts_stopped_containers_by_full_id", || {
+        let images = docker::images().unwrap();
+        assert_eq!(
+            images.iter().map(|i| i.containers).collect::<Vec<_>>(),
+            [2, 2, 0, 3]
+        );
+        invocation(&[
+            "image",
+            "ls",
+            "--digests",
+            "--no-trunc",
+            "--format",
+            "{{json .}}",
+            "container",
+            "ls",
+            "--all",
+            "--no-trunc",
+            "--format",
+            "{{.ID}} {{.Status}}",
+            "container",
+            "inspect",
+            "--",
+            "abc",
+            "def",
+            "ghi",
+        ]);
+    });
+}
+
+#[test]
+fn image_usage_reuses_reported_counts_across_tags() {
+    isolated("image_usage_reuses_reported_counts_across_tags", || {
+        let images = docker::images().unwrap();
+        assert_eq!(
+            images.iter().map(|i| i.containers).collect::<Vec<_>>(),
+            [2, 2, 0]
+        );
+        invocation(&[
+            "image",
+            "ls",
+            "--digests",
+            "--no-trunc",
+            "--format",
+            "{{json .}}",
         ]);
     });
 }
