@@ -1,3 +1,4 @@
+// Modified for ContainerViewer to support core X11 input without XInput2.
 use std::{slice, str};
 use x11rb::protocol::xinput::{self, ConnectionExt as _};
 use x11rb::protocol::xkb;
@@ -50,6 +51,17 @@ impl XConnection {
         window: xproto::Window,
         device_id: u16,
     ) -> Result<xinput::XIQueryPointerReply, X11Error> {
+        if self.xi2ext.is_none() {
+            // Core coordinates are integers. XI2 uses signed 16.16 coordinates.
+            let pointer = self.xcb_connection().query_pointer(window)?.reply()?;
+            return Ok(xinput::XIQueryPointerReply {
+                root_x: i32::from(pointer.root_x) << 16,
+                root_y: i32::from(pointer.root_y) << 16,
+                win_x: i32::from(pointer.win_x) << 16,
+                win_y: i32::from(pointer.win_y) << 16,
+                ..Default::default()
+            });
+        }
         self.xcb_connection()
             .xinput_xi_query_pointer(window, device_id)?
             .reply()

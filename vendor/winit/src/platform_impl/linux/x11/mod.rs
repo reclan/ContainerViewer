@@ -1,3 +1,4 @@
+// Modified for ContainerViewer to support core X11 input without XInput2.
 use std::cell::{Cell, RefCell};
 use std::collections::{HashMap, HashSet, VecDeque};
 use std::ffi::CStr;
@@ -19,7 +20,7 @@ use tracing::warn;
 
 use x11rb::connection::RequestConnection;
 use x11rb::errors::{ConnectError, ConnectionError, IdsExhausted, ReplyError};
-use x11rb::protocol::xinput::{self, ConnectionExt as _};
+use x11rb::protocol::xinput;
 use x11rb::protocol::xkb;
 use x11rb::protocol::xproto::{self, ConnectionExt as _};
 use x11rb::x11_utils::X11Error as LogicalError;
@@ -220,24 +221,12 @@ impl<T: 'static> EventLoop<T> {
         let randr_event_offset =
             xconn.select_xrandr_input(root).expect("Failed to query XRandR extension");
 
-        let xi2ext = xconn
-            .xcb_connection()
-            .extension_information(xinput::X11_EXTENSION_NAME)
-            .expect("Failed to query XInput extension")
-            .expect("X server missing XInput extension");
+        let xi2ext = xconn.xi2ext;
         let xkbext = xconn
             .xcb_connection()
             .extension_information(xkb::X11_EXTENSION_NAME)
             .expect("Failed to query XKB extension")
             .expect("X server missing XKB extension");
-
-        // Check for XInput2 support.
-        xconn
-            .xcb_connection()
-            .xinput_xi_query_version(2, 3)
-            .expect("Failed to send XInput2 query version request")
-            .reply()
-            .expect("Error while checking for XInput2 query version reply");
 
         xconn.update_cached_wm_info(root);
 
@@ -335,13 +324,15 @@ impl<T: 'static> EventLoop<T> {
         // (The request buffer is flushed during `init_device`)
         let xconn = &EventProcessor::window_target(&event_processor.target).xconn;
 
-        xconn
-            .select_xinput_events(
-                root,
-                ALL_DEVICES,
-                x11rb::protocol::xinput::XIEventMask::HIERARCHY,
-            )
-            .expect_then_ignore_error("Failed to register for XInput2 device hotplug events");
+        if xi2ext.is_some() {
+            xconn
+                .select_xinput_events(
+                    root,
+                    ALL_DEVICES,
+                    x11rb::protocol::xinput::XIEventMask::HIERARCHY,
+                )
+                .expect_then_ignore_error("Failed to register for XInput2 device hotplug events");
+        }
 
         xconn
             .select_xkb_events(
@@ -352,7 +343,9 @@ impl<T: 'static> EventLoop<T> {
             )
             .unwrap();
 
-        event_processor.init_device(ALL_DEVICES);
+        if xi2ext.is_some() {
+            event_processor.init_device(ALL_DEVICES);
+        }
 
         EventLoop {
             loop_running: false,
@@ -655,6 +648,9 @@ impl ActiveEventLoop {
 
     /// Update the device event based on window focus.
     pub fn update_listen_device_events(&self, focus: bool) {
+        if self.xconn.xi2ext.is_none() {
+            return;
+        }
         let device_events = self.device_events.get() == DeviceEvents::Always
             || (focus && self.device_events.get() == DeviceEvents::WhenFocused);
 
