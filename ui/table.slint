@@ -1,10 +1,10 @@
 import { ListView, Spinner } from "std-widgets.slint";
 import { Theme } from "theme.slint";
 import { View, Item } from "state.slint";
-import { Button, Label, Glyph, Check, Field, Badge } from "controls.slint";
+import { Button, Label, Glyph, Check } from "controls.slint";
 
 component Tool inherits Button {
-    height: 29px; width: 29px; inset: 5px; size: 15px; flat: true;
+    height: 22px; width: 22px; inset: 4px; size: 14px; flat: true;
     enabled: !View.busy;
 }
 
@@ -20,10 +20,7 @@ component Actions inherits HorizontalLayout { cross-axis-alignment: center;
     if View.page == 0: Tool {
         icon: @image-url("icons/rotate-cw.svg"); tip: "Restart"; clicked => { View.action("restart", root.entry.key); }
     }
-    if View.page == 0: Tool {
-        icon: @image-url("icons/pause.svg"); tip: "Pause"; enabled: root.entry.running && !View.busy;
-        clicked => { View.action("pause", root.entry.key); }
-    }
+
     if View.page == 1: Tool {
         icon: @image-url("icons/play.svg"); tip: "Run image"; ink: Theme.accent;
         clicked => { View.action("run", root.entry.key); }
@@ -38,12 +35,12 @@ component Actions inherits HorizontalLayout { cross-axis-alignment: center;
     if View.page == 3: Tool {
         icon: @image-url("icons/download.svg"); tip: "Export volume"; clicked => { View.action("export",root.entry.key); }
     }
-    if !root.entry.group: Tool {
+    if View.page != 0: Tool {
         icon: View.page == 0 || View.page == 4 ? @image-url("icons/scroll-text.svg") : @image-url("icons/code-xml.svg");
         tip: View.page == 0 || View.page == 4 ? "View logs" : "Inspect";
         clicked => { View.action(View.page == 0 || View.page == 4 ? "Logs" : "Inspect", root.entry.key); }
     }
-    Tool {
+    if View.page != 0: Tool {
         icon: @image-url("icons/trash-2.svg"); tip: "Delete"; danger: true;
         enabled: !View.busy && !View.loading && View.error == "" && !(View.page == 0 && (root.entry.running || root.entry.paused));
         clicked => { View.action("delete", root.entry.key); }
@@ -52,112 +49,148 @@ component Actions inherits HorizontalLayout { cross-axis-alignment: center;
 
 component Head inherits Rectangle {
     in property <int> column-index;
-    property <bool> active: View.sort-column == column-index;
-    HorizontalLayout { cross-axis-alignment: center;
-        spacing: 4px;
-        Label { text: View.headings[root.column-index]; color: root.active || area.has-hover ? Theme.accent : Theme.muted; font-size: 12px; font-weight: 600; horizontal-stretch: 0; }
-        if root.active || area.has-hover: Glyph {
-            source: !root.active ? @image-url("icons/arrow-up-down.svg") : View.desc ? @image-url("icons/arrow-down.svg") : @image-url("icons/arrow-up.svg");
-            size: 12px; colorize: Theme.accent;
+    private property <bool> active: View.sort-column == column-index;
+    HorizontalLayout {
+        cross-axis-alignment: center; spacing: 3px;
+        Label {
+            text: View.headings[root.column-index]; color: area.has-hover || root.active ? Theme.accent : Theme.muted;
+            font-size: 10.5px; font-weight: 600; horizontal-stretch: 0;
+        }
+        if root.active: Glyph {
+            source: View.desc ? @image-url("icons/arrow-down.svg") : @image-url("icons/arrow-up.svg");
+            size: 11px; colorize: Theme.accent;
         }
         Rectangle { horizontal-stretch: 1; }
     }
     area := TouchArea { mouse-cursor: pointer; clicked => { View.sort(root.column-index); } }
 }
 
+component Marker inherits Rectangle {
+    in property <Item> item;
+    in property <bool> header;
+    private property <bool> checked: header ? View.all-selected : item.selected;
+    private property <bool> box: hit.has-hover || checked || View.selected > 0;
+    width: 17px;
+    accessible-role: checkbox; accessible-checked: checked;
+    accessible-label: header ? "Select all" : "Select " + item.name;
+    accessible-action-default => { View.action("select", root.header ? "" : root.item.key); }
+    if root.box: Rectangle {
+        width: 12px; height: 12px; border-radius: 2px;
+        border-width: 1px; border-color: Theme.accent; background: root.checked ? Theme.accent : Theme.panel;
+        if root.checked: Glyph { size: 11px; source: @image-url("icons/check.svg"); colorize: white; }
+    }
+    if !root.box && !root.header && !root.item.group: Rectangle {
+        width: 7px; height: 7px; border-radius: 4px;
+        background: root.item.tone == 1 ? #10b981 : root.item.tone == 2 ? #f59e0b : root.item.tone == 3 ? #ef4444 : #6b7280;
+    }
+    hit := TouchArea {
+        mouse-cursor: pointer;
+        clicked => { View.action("select", root.header ? "" : root.item.key); }
+    }
+    Tooltip { text: @markdown("\{root.accessible-label}"); }
+}
+
+component Cell inherits Rectangle {
+    in property <Item> item;
+    in property <bool> header;
+    in property <int> column-index;
+    private property <bool> pair: View.page == 0 && column-index == 4;
+    private property <bool> marker: !header && ((View.page == 0 && column-index == 0) || (View.page == 4 && column-index == 1));
+    private property <bool> linked: column-index == 3 && item.link;
+    private property <string> value: column-index == 0 ? item.name : column-index == 1 ? item.status : column-index == 2 ? item.info :
+        column-index == 3 ? item.extra : column-index == 4 ? (pair && item.value != "—" ? item.value + " · " + item.last : item.value) :
+        column-index == 5 ? item.last : item.subtitle;
+    private property <bool> mono: column-index == 6 || column-index == 2 || column-index == 3 || column-index == 4 || (column-index == 0 && View.page != 0);
+    if root.header: Rectangle { x: parent.width - 1px; width: 1px; background: Theme.subtle; }
+    if root.header: HorizontalLayout {
+        padding-left: 8px; padding-right: 5px; cross-axis-alignment: center;
+        Head { column-index: root.column-index; max-width: root.pair ? 34px : root.width; }
+        if root.pair: Label { text: "/"; width: 12px; font-size: 10.5px; color: Theme.muted; }
+        if root.pair: Head { column-index: 5; }
+    }
+    if !root.header: HorizontalLayout {
+        padding-left: root.marker ? 4px : 8px; padding-right: 6px; spacing: 2px; cross-axis-alignment: center;
+        if root.marker: Marker { item: root.item; }
+        Label {
+            text: root.value; font-family: root.mono ? Theme.mono : "Inter";
+            font-size: root.mono ? 11px : 12px;
+            color: root.linked && link-hit.has-hover ? Theme.accent : root.column-index == 6 ? Theme.dim :
+                root.column-index == 2 || (root.column-index == 3 && View.page == 0) ? Theme.muted : Theme.text;
+            font-weight: root.column-index == 0 ? 500 : 400;
+            Tooltip { text: @markdown("\{root.column-index == 0 ? root.item.name + "  \n" + root.item.key : root.column-index == 3 && root.item.hint != "" ? root.item.hint : root.value}"); }
+        }
+    }
+    link-hit := TouchArea {
+        enabled: root.linked && !root.header;
+        mouse-cursor: pointer; clicked => { View.action("port", root.item.key); }
+    }
+}
+
 component Row inherits Rectangle {
     in property <Item> item;
     in property <bool> header;
-    private property <bool> containers: View.page == 0;
-    private property <bool> wide: self.width >= 915px;
     in property <bool> alternate;
+    private property <bool> containers: View.page == 0;
     private property <bool> active: !header && View.detail-key == item.key;
-    height: header ? 32px : item.group ? 33px : containers ? 39px : 46px;
-    background: header || item.group ? Theme.soft : item.selected || active ? Theme.tint : area.has-hover ? Theme.tint.with-alpha(0.6) : alternate ? Theme.bg : Theme.panel;
-    if root.active: Rectangle { x: 0; width: 3px; background: Theme.accent; }
+    private property <length> actions-width: containers || View.page == 4 ? 64px : 103px;
+    private property <length> columns: self.width - actions-width - (containers ? 0px : 24px);
+    height: header ? 26px : item.group ? 24px : 28px;
+    background: header || item.group ? Theme.header : item.selected || active ? Theme.tint :
+        area.has-hover ? Theme.hover : alternate ? Theme.alt : Theme.panel;
     area := TouchArea {
         enabled: !root.header;
         clicked => { View.action(root.item.group ? "expand" : "open", root.item.key); }
     }
-    HorizontalLayout { cross-axis-alignment: center;
+    if root.item.group: HorizontalLayout {
         x: 0; y: 0; width: 100%; height: 100%;
-        padding-left: 16px; padding-right: 13px; spacing: 10px;
-        Check {
-            checked: root.header ? View.all-selected : root.item.selected;
-            clicked => { View.action("select",root.header ? "" : root.item.key); }
-        }
-        Rectangle {
-            horizontal-stretch: 7; min-width: 0; preferred-width: 0px;
-            if root.header: Head { column-index: 0; }
-            if !root.header: HorizontalLayout { cross-axis-alignment: center;
-                padding-left: root.item.child ? 20px : 0px; spacing: 8px;
-                if root.item.group: Glyph {
-                    size: 14px; source: root.item.expanded ? @image-url("icons/chevron-down.svg") : @image-url("icons/chevron-right.svg");
-                }
-                Glyph {
-                    source: root.item.group ? @image-url("icons/boxes.svg") : root.containers ? @image-url("icons/box.svg") :
-                        View.page == 1 ? @image-url("icons/layers.svg") : View.page == 3 ? @image-url("icons/database.svg") : @image-url("icons/hammer.svg");
-                    size: 17px; colorize: root.item.group ? Theme.accent : Theme.muted;
-                }
-                VerticalLayout {
-                    alignment: center; spacing: 2px;
-                    Label { text: root.item.name; Tooltip { text: @markdown("\{root.item.name}  \n\{root.item.subtitle}"); } font-weight: root.item.group ? 640 : 550; }
-                    if !root.containers && root.item.subtitle != "": Label {
-                        text: root.item.subtitle; color: Theme.muted; font-size: 11px; font-family: Theme.mono;
-                    }
-                }
+        padding-left: 7px; padding-right: 8px; spacing: 4px; cross-axis-alignment: center;
+        Glyph { size: 12px; source: root.item.expanded ? @image-url("icons/chevron-down.svg") : @image-url("icons/chevron-right.svg"); }
+        Label { text: root.item.name; color: Theme.muted; font-size: 11px; font-weight: 600; width: min(self.preferred-width, root.width - 165px); }
+        Label { text: root.item.subtitle; color: Theme.dim; font-size: 11px; }
+        Marker { item: root.item; }
+    }
+    if !root.item.group: HorizontalLayout {
+        x: 0; y: 0; width: 100%; height: 100%; cross-axis-alignment: center;
+        if !root.containers: Rectangle {
+            width: 24px;
+            Check { checked: root.header ? View.all-selected : root.item.selected;
+                clicked => { View.action("select", root.header ? "" : root.item.key); }
             }
         }
-        Rectangle {
-            width: 91px;
-            if root.header: Head { column-index: 1; }
-            if !root.header && root.item.status != "": Badge { x: 0; label: root.item.status; tone: root.item.tone; }
-            if !root.header && root.item.status == "": Label { x: 0; text: "—"; color: Theme.muted; }
+        if root.containers: HorizontalLayout {
+            Cell { header: root.header; item: root.item; column-index: 0; width: root.columns * 0.216; }
+            Cell { header: root.header; item: root.item; column-index: 2; horizontal-stretch: 1; min-width: 0px; }
+            Cell { header: root.header; item: root.item; column-index: 1; width: max(81px, root.columns * 0.10); }
+            Cell { header: root.header; item: root.item; column-index: 3; width: max(102px, root.columns * 0.15); }
+            Cell { header: root.header; item: root.item; column-index: 4; width: max(120px, root.columns * 0.12); }
+        }
+        if View.page == 1: HorizontalLayout {
+            Cell { header: root.header; item: root.item; column-index: 0; horizontal-stretch: 1; min-width: 0px; }
+            Cell { header: root.header; item: root.item; column-index: 2; width: root.columns * 0.19; }
+            Cell { header: root.header; item: root.item; column-index: 6; width: max(103px, root.columns * 0.15); }
+            Cell { header: root.header; item: root.item; column-index: 5; width: max(80px, root.columns * 0.10); }
+            Cell { header: root.header; item: root.item; column-index: 3; width: max(75px, root.columns * 0.10); }
+            Cell { header: root.header; item: root.item; column-index: 1; width: max(76px, root.columns * 0.10); }
+        }
+        if View.page == 3: HorizontalLayout {
+            Cell { header: root.header; item: root.item; column-index: 0; horizontal-stretch: 1; min-width: 0px; }
+            Cell { header: root.header; item: root.item; column-index: 2; width: root.columns * 0.13; }
+            Cell { header: root.header; item: root.item; column-index: 4; width: root.columns * 0.29; }
+            Cell { header: root.header; item: root.item; column-index: 5; width: root.columns * 0.15; }
+            Cell { header: root.header; item: root.item; column-index: 3; width: root.columns * 0.13; }
+        }
+        if View.page == 4: HorizontalLayout {
+            Cell { header: root.header; item: root.item; column-index: 6; width: max(104px, root.columns * 0.15); }
+            Cell { header: root.header; item: root.item; column-index: 0; horizontal-stretch: 1; min-width: 0px; }
+            Cell { header: root.header; item: root.item; column-index: 1; width: max(104px, root.columns * 0.14); }
+            Cell { header: root.header; item: root.item; column-index: 3; width: root.columns * 0.12; }
+            Cell { header: root.header; item: root.item; column-index: 4; width: root.columns * 0.10; }
+            Cell { header: root.header; item: root.item; column-index: 5; width: root.columns * 0.13; }
         }
         Rectangle {
-            horizontal-stretch: root.containers ? 5 : 3;
-            preferred-width: 0px; min-width: 0;
-            if root.header: Head { column-index: 2; }
-            if !root.header: Label {
-                x: 0; width: 100%; text: root.item.info; font-size: 12px;
-                color: root.item.group ? Theme.muted : Theme.text;
-                font-family: root.item.group ? "Inter" : Theme.mono;
-                Tooltip { text: @markdown("\{root.item.info}"); }
-            }
-        }
-        if root.width >= 930px || !root.containers: Rectangle {
-            width: root.containers ? 115px : 97px;
-            if root.header: Head { column-index: 3; }
-            if !root.header: HorizontalLayout { cross-axis-alignment: center;
-                spacing: 4px;
-                Label {
-                    text: root.item.extra; font-family: Theme.mono; font-size: 12px;
-                    color: root.item.link ? Theme.accent : Theme.muted;
-                    horizontal-stretch: 0;
-                }
-                if root.item.link: Glyph { source: @image-url("icons/external-link.svg"); colorize: Theme.accent; size: 12px; }
-                Rectangle { horizontal-stretch: 1; }
-            }
-            if root.item.link: TouchArea {
-                mouse-cursor: pointer;
-                clicked => { View.action("port",root.item.key); }
-                Tooltip { text: @markdown("\{root.item.hint}"); }
-            }
-        }
-        if root.wide: Rectangle {
-            width: root.containers ? 67px : 94px;
-            if root.header: Head { column-index: 4; }
-            if !root.header: Label { width: 100%; text: root.item.value; font-size: 12px; font-family: Theme.mono; }
-        }
-        Rectangle {
-            width: root.containers ? 85px : 100px;
-            if root.header: Head { column-index: 5; }
-            if !root.header: Label { width: 100%; text: root.item.last; color: Theme.muted; font-size: 12px; font-family: root.containers ? Theme.mono : "Inter"; }
-        }
-        Rectangle {
-            width: root.containers ? 149px : View.page == 1 || View.page == 3 ? 119px : 74px;
-            if root.header: Label { width: 100%; text: "Actions"; horizontal-alignment: center; color: Theme.muted; font-size: 12px; font-weight: 600; }
-            if !root.header: Actions { entry: root.item; }
+            width: root.actions-width;
+            if root.header && root.containers: Marker { header: true; }
+            if !root.header: Actions { entry: root.item; padding-right: 8px; }
         }
     }
     if !root.header && root.containers && !root.item.group: ContextMenuArea {
@@ -183,63 +216,76 @@ component Row inherits Rectangle {
             MenuItem { title: "Select"; activated => { View.action("select",root.item.key); } }
         }
     }
-    Rectangle { y: parent.height - 1px; height: 1px; background: root.header ? Theme.line : Theme.line.with-alpha(0.52); }
+    Rectangle { y: parent.height - 1px; height: 1px; background: root.header || root.item.group ? Theme.line : Theme.subtle; }
 }
 
-component Toolbar inherits HorizontalLayout { cross-axis-alignment: center;
-    spacing: 9px; height: 34px;
-    if View.selected == 0: Field {
-        private property <int> serial: View.focus-serial;
-        changed serial => { self.focus(); }
-        search: true; hint: "Search " + (View.page == 0 ? "containers" : View.page == 1 ? "images" : View.page == 3 ? "volumes" : "builds");
-        value <=> View.query; preferred-width: 310px; min-width: 210px; max-width: 310px; height: 30px;
-        edited => { View.update(); }
-    }
-    if View.selected > 0: Label { text: "\{View.selected} selected"; font-weight: 600; color: Theme.accent; }
-    Rectangle { horizontal-stretch: 1; }
-    if View.selected == 0: HorizontalLayout { cross-axis-alignment: center;
-        spacing: 2px;
-        for f[i] in View.filters: Button {
-            label: f; inset: 10px; active: View.filter == i; flat: true; height: 30px;
-            clicked => { View.filter = i; View.update(); }
+component FilterTab inherits Rectangle {
+    in property <string> label;
+    in property <int> index;
+    private property <bool> selected: View.filter == index;
+    height: 22px; width: caption.preferred-width + 16px;
+    border-radius: 3px; border-width: selected ? 1px : 0;
+    border-color: Theme.strong;
+    background: selected ? Theme.panel : hit.has-hover ? Theme.hover : transparent;
+    caption := Text { text: root.label; font-size: 11px; font-weight: 500; color: root.selected ? Theme.text : Theme.muted; }
+    hit := TouchArea { clicked => { View.filter = root.index; View.update(); } }
+    accessible-role: button; accessible-label: root.label;
+    accessible-action-default => { View.filter = root.index; View.update(); }
+}
+
+export component TelemetryStrip inherits Rectangle {
+    background: Theme.alt;
+    height: 32px;
+    HorizontalLayout {
+        padding-left: 10px; padding-right: 8px; spacing: 12px; cross-axis-alignment: center;
+        if View.page == 0 && View.selected == 0: HorizontalLayout {
+            spacing: 14px; horizontal-stretch: 0;
+            for metric[i] in View.metrics: Rectangle {
+                width: values.preferred-width;
+                values := HorizontalLayout {
+                    spacing: 6px; cross-axis-alignment: center;
+                    Label { text: metric.title; color: Theme.muted; font-size: 11px; }
+                    Label { text: metric.value; font-size: 11px; font-family: Theme.mono; font-weight: 600; }
+                    if i < 2 && root.width >= 800px: Image { width: 52px; height: 16px; source: metric.graph; image-fit: fill; }
+                }
+                Tooltip { text: @markdown("\{metric.detail}"); }
+            }
+            if View.metrics.length == 0: Label { text: View.online == 0 ? "Offline" : "Waiting for statistics…"; font-size: 11px; color: Theme.dim; }
+        }
+        if View.page != 0 && View.selected == 0: Label {
+            text: View.pages[View.page] + "  ·  " + View.count; font-size: 11.5px; font-weight: 500; color: Theme.muted;
+        }
+        if View.selected > 0: HorizontalLayout {
+            spacing: 6px; cross-axis-alignment: center; horizontal-stretch: 0;
+            Label { text: "\{View.selected} selected"; font-size: 11.5px; color: Theme.accent; font-weight: 600; }
+            Tool { icon: @image-url("icons/trash-2.svg"); tip: "Delete selected…"; danger: true;
+                enabled: !View.busy && !View.loading && View.error == ""; clicked => { View.action("delete",""); } }
+            Tool { icon: @image-url("icons/x.svg"); tip: "Deselect"; clicked => { View.action("clear",""); } }
+        }
+        Rectangle { horizontal-stretch: 1; }
+        HorizontalLayout {
+            spacing: 2px; horizontal-stretch: 0; cross-axis-alignment: center;
+            for label[i] in View.filters: FilterTab { label: label; index: i; }
         }
     }
-    if View.selected == 0 && View.page == 0: Rectangle { width: 1px; height: 18px; background: Theme.line; }
-    if View.selected == 0 && View.page == 0: Button {
-        icon: @image-url("icons/folder-tree.svg"); active: View.grouped; tip: "Group by Compose project";
-        height: 30px; flat: true;
-        clicked => { View.grouped = !View.grouped; View.update(); View.persist(); }
-    }
-    if View.selected > 0: HorizontalLayout { cross-axis-alignment: center;
-        spacing: 8px;
-        if View.page == 0: Button { enabled: !View.busy; label: "Start"; icon: @image-url("icons/play.svg"); height: 30px; clicked => { View.action("start",""); } }
-        if View.page == 0: Button { enabled: !View.busy; label: "Stop"; icon: @image-url("icons/square.svg"); height: 30px; clicked => { View.action("stop",""); } }
-        if View.page == 0: Button { enabled: !View.busy; label: "Restart"; icon: @image-url("icons/rotate-cw.svg"); height: 30px; clicked => { View.action("restart",""); } }
-        Button { enabled: !View.busy && !View.loading && View.error == ""; label: "Delete"; danger: true; icon: @image-url("icons/trash-2.svg"); height: 30px; clicked => { View.action("delete",""); } }
-        Button { icon: @image-url("icons/x.svg"); tip: "Deselect"; flat: true; height: 30px; clicked => { View.action("clear",""); } }
-    }
+    Rectangle { height: 1px; y: parent.height - 1px; background: Theme.line; }
 }
 
 export component Resources inherits Rectangle {
     background: Theme.panel;
     VerticalLayout {
-        HorizontalLayout { cross-axis-alignment: center;
-            height: 46px; padding-left: 16px; padding-right: 15px;
-            Toolbar { }
-        }
-        Rectangle { height: 1px; background: Theme.line; }
+        TelemetryStrip {}
         Row { header: true; }
         list := ListView {
-            vertical-stretch: 1;
-            horizontal-scrollbar-policy: always-off;
+            vertical-stretch: 1; horizontal-scrollbar-policy: always-off;
             for item[i] in View.rows: Row { item: item; alternate: mod(i, 2) == 1; }
         }
     }
     if View.rows.length == 0: VerticalLayout {
-        x: 0px; y: 0px; width: 100%; height: 100%;
-        alignment: center; spacing: 14px; padding-top: 89px;
+        x: 0px; y: 58px; width: 100%; height: parent.height - 58px;
+        alignment: center; spacing: 10px;
         if View.loading: Spinner { cross-axis-self-alignment: center; }
-        if !View.loading: Glyph { cross-axis-self-alignment: center; source: @image-url("icons/search.svg"); size: 27px; }
+        if !View.loading: Glyph { cross-axis-self-alignment: center; source: @image-url("icons/search.svg"); size: 23px; }
         Label {
             text: View.loading ? "Loading…" : View.error != "" ? "Data unavailable" :
                 View.query != "" || View.filter > 0 ? "No matching results" : "No items to display";

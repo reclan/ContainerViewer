@@ -16,6 +16,35 @@ use std::{
 const FAKE: &str = r#"#!/bin/sh
 set -eu
 printf '%s\000' "$@" >> argv
+case "$1" in
+    buildx|builder) [ "$BUILDX_BUILDER" = "${DOCKER_CONTEXT:-default}" ] || exit 10 ;;
+esac
+if [ "$CONTAINER_VIEWER_CLI_TEST" = "switch_is_local_transactional_and_preserves_old_jobs" ]; then
+    if [ -n "${DOCKER_CONTEXT:-}" ]; then
+        [ -z "${DOCKER_HOST+x}" ] || exit 7
+        engine=$DOCKER_CONTEXT
+    else
+        [ "$DOCKER_HOST" = "unix://$HOME/disabled.sock" ] || exit 8
+        engine=host
+    fi
+    case "$1 $2" in
+        'context ls') printf '%s\n' \
+            '{"Name":"default","DockerEndpoint":"unix:///run/default.sock"}' \
+            '{"Name":"other","DockerEndpoint":"ssh://user:secret@docker.example:22/private?token=hidden"}' \
+            '{"Name":"offline","DockerEndpoint":"tcp://10.0.0.2:2376?token=hidden"}' \
+            '{"Name":"--help","DockerEndpoint":"unix:///invalid"}' \
+            '{"Name":"bad/name"}' '{"Name":""}' \
+            '{"Name":"other","DockerEndpoint":"unix:///duplicate.sock"}' ;;
+        'context inspect') printf '"unix:///run/%s.sock"\n' "$engine" ;;
+        'info --format')
+            if [ "$engine" = offline ]; then printf 'Disconnected\n' >&2; exit 1; fi
+            printf '{"ServerVersion":"28","Name":"%s"}\n' "$engine" ;;
+        'volume ls') printf 'a\n'; if [ "$engine" = other ]; then printf 'b\n'; fi ;;
+        'buildx history') printf '{"ref":"%s/node/job"}\n' "$BUILDX_BUILDER" ;;
+        *) exit 9 ;;
+    esac
+    exit 0
+fi
 if [ "$CONTAINER_VIEWER_CLI_TEST" = "confirmation_stays_on_original_context" ]; then
     if [ "$1 $2" = "context show" ]; then
         if [ -f switched ]; then printf 'second\n'; else printf 'first\n'; fi
@@ -90,6 +119,7 @@ fn isolated(test: &str, check: impl FnOnce()) {
         .current_dir(dir)
         .env_clear()
         .env("CONTAINER_VIEWER_CLI_TEST", test)
+        .env("BUILDX_BUILDER", "unrelated-remote-builder")
         .env("HOME", dir)
         .env("PATH", env::join_paths([dir]).unwrap())
         .env(
@@ -126,6 +156,7 @@ fn changed(result: anyhow::Result<String>, expected: &[&str]) {
 #[test]
 fn confirmation_stays_on_original_context() {
     isolated("confirmation_stays_on_original_context", || {
+        assert!(docker::switch_context("").is_err());
         let volume = docker::inspect("volume", "external").unwrap();
         assert_eq!(volume["Name"], "external");
         invocation(&["context", "show", "volume", "inspect", "--", "external"]);
@@ -139,6 +170,65 @@ fn confirmation_stays_on_original_context() {
             &["volume", "prune", "--all", "--force"],
         );
     });
+}
+
+#[test]
+fn switch_is_local_transactional_and_preserves_old_jobs() {
+    isolated(
+        "switch_is_local_transactional_and_preserves_old_jobs",
+        || {
+            assert!(docker::switch_context("--help").is_err());
+            assert!(docker::switch_context("../secret").is_err());
+            let contexts = docker::contexts().unwrap();
+            assert_eq!(
+                contexts,
+                [
+                    (String::new(), env::var("DOCKER_HOST").unwrap()),
+                    ("default".into(), "unix:///run/default.sock".into()),
+                    ("offline".into(), "tcp://10.0.0.2".into()),
+                    ("other".into(), "ssh://docker.example".into())
+                ]
+            );
+            invocation(&["context", "ls", "--format", "{{json .}}"]);
+            let original = docker::info().unwrap();
+            assert_eq!(original.context, docker::DIRECT_HOST_LABEL);
+            assert_eq!(original.volume_count, Some(1));
+            let build_ref = || docker::builds().unwrap().remove(0).ref_id;
+            assert_eq!(build_ref(), "default/node/job");
+            let pinned = docker::snapshot();
+            let changed = pinned.run(|| docker::switch_context("other")).unwrap();
+            assert_eq!(changed.name, "other");
+            assert_eq!(changed.endpoint, "unix:///run/other.sock");
+            assert_eq!(changed.volume_count, Some(2));
+            assert!(docker::switch_context("offline").is_err());
+            assert_eq!(docker::info().unwrap().name, "other");
+            assert_eq!(build_ref(), "other/node/job");
+            assert_eq!(pinned.run(build_ref), "default/node/job");
+            let old = std::thread::spawn(move || pinned.run(docker::info))
+                .join()
+                .unwrap()
+                .unwrap();
+            assert_eq!(old.name, "host");
+            assert_eq!(old.endpoint, original.endpoint);
+            assert_eq!(old.volume_count, Some(1));
+            let default = docker::switch_context("default").unwrap();
+            assert_eq!(default.name, "default");
+            assert_eq!(default.endpoint, "unix:///run/default.sock");
+            assert_eq!(build_ref(), "default/node/job");
+            let restored = docker::switch_context("").unwrap();
+            assert_eq!(restored.endpoint, original.endpoint);
+            assert_eq!(restored.name, "host");
+            assert_eq!(env::var("DOCKER_HOST").unwrap(), original.endpoint);
+            assert_eq!(
+                env::var("BUILDX_BUILDER").unwrap(),
+                "unrelated-remote-builder"
+            );
+            assert!(env::var_os("DOCKER_CONTEXT").is_none());
+            let calls = fs::read_to_string("argv").unwrap();
+            assert!(!calls.contains("context\0use\0"));
+            fs::remove_file("argv").unwrap();
+        },
+    );
 }
 
 #[test]

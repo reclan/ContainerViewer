@@ -27,11 +27,14 @@ fn load(ui: &AppWindow, task: impl FnOnce(i32, &str, &str) -> Result<Content> + 
     let revision = REVISION.fetch_add(1, Ordering::Relaxed).wrapping_add(1);
     view.set_body("Loading…".into());
     let weak = ui.as_weak();
+    let session = docker::snapshot();
+    let generation = view.get_generation();
     thread::spawn(move || {
-        let result = task(page, &key, &tab);
+        let result = session.run(|| task(page, &key, &tab));
         let _ = weak.upgrade_in_event_loop(move |ui| {
             let view = ui.global::<View>();
-            if REVISION.load(Ordering::Relaxed) != revision
+            if view.get_generation() != generation
+                || REVISION.load(Ordering::Relaxed) != revision
                 || view.get_page() != page
                 || view.get_detail_key() != key.as_str()
                 || view.get_tab() != tab.as_str()

@@ -17,6 +17,11 @@ pub fn close_detail(ui: &AppWindow) {
     v.set_body("".into());
     v.set_files(Default::default());
     v.set_maximized(false);
+    if v.get_selected() == 0 {
+        v.set_can_start(false);
+        v.set_can_stop(false);
+        v.set_can_restart(false);
+    }
 }
 
 pub fn tab(ui: &AppWindow, state: &State, tab: &str) {
@@ -44,7 +49,7 @@ fn open(ui: &AppWindow, state: &State, key: &str, action: &str) {
     };
     let tabs: &[&str] = match view.get_page() {
         0 => &[
-            "Overview", "Logs", "Inspect", "Exec", "Files", "Stats", "Mounts",
+            "Logs", "Inspect", "Exec", "Files", "Stats", "Overview", "Mounts",
         ],
         1 => &["Overview", "Inspect", "Layers", "Containers"],
         3 => &["Overview", "Inspect", "Containers"],
@@ -59,11 +64,8 @@ fn open(ui: &AppWindow, state: &State, key: &str, action: &str) {
     });
     view.set_detail_key(key.into());
     view.set_tabs(strings(tabs));
-    tab(
-        ui,
-        state,
-        if action == "open" { "Overview" } else { action },
-    );
+    state.borrow().update_commands(&view);
+    tab(ui, state, if action == "open" { tabs[0] } else { action });
 }
 
 fn dialog(ui: &AppWindow, kind: &str, key: &str, prompt: &str, confirm: &str) {
@@ -105,6 +107,9 @@ pub fn handle(ui: &AppWindow, state: &State, action: &str, key: &str) {
         }
         "port" => {
             let d = state.borrow();
+            if !d.engine.endpoint.starts_with("unix:///") {
+                return;
+            }
             if let Some(port) = d
                 .containers
                 .iter()
@@ -186,7 +191,10 @@ pub fn handle(ui: &AppWindow, state: &State, action: &str, key: &str) {
                             ui,
                             "build",
                             dir,
-                            "Buildx will send this folder to the active builder, run its Dockerfile and load the resulting image into Docker. Choose a trusted folder. An existing tag may be replaced.",
+                            &format!(
+                                "Buildx will send this folder to the builder for {} and load the image into that engine. Choose a trusted Dockerfile. An existing tag may be replaced.",
+                                view.get_context()
+                            ),
                             "Build",
                         );
                     }

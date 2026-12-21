@@ -1,12 +1,23 @@
 export global Theme {
     in-out property <bool> dark;
-    out property <color> bg: dark ? #161a21 : #f8f9fb;
+    out property <color> bg: dark ? #14171d : #f3f4f6;
+    out property <color> sidebar: dark ? #111419 : #eaecef;
+    out property <color> toolbar: dark ? #181c23 : #f6f7f9;
+    out property <color> statusbar: dark ? #101318 : #e5e7eb;
     out property <color> panel: dark ? #1a1e26 : #fff;
-    out property <color> soft: dark ? #1d222b : #f1f3f6;
+    out property <color> alt: dark ? #161a21 : #f8f9fb;
+    out property <color> header: dark ? #1d222b : #f1f3f6;
+    out property <color> hover: dark ? #222732 : #edf2f7;
+    out property <color> input: dark ? #12161c : #fff;
+    out property <color> soft: header;
     out property <color> text: dark ? #e6e9ef : #111827;
-    out property <color> muted: dark ? #a1a9b8 : #556174;
-    out property <color> line: dark ? #303642 : #d5d9e0;
-    out property <color> accent: dark ? #78a9ff : #2563eb;
+    out property <color> muted: dark ? #a1a9b8 : #4b5563;
+    out property <color> dim: dark ? #768092 : #6b7280;
+    out property <color> line: dark ? #262b36 : #d5d9e0;
+    out property <color> subtle: dark ? #202530 : #e8ebf0;
+    out property <color> strong: dark ? #343b49 : #c2c8d1;
+    out property <color> accent: dark ? #3b82f6 : #1d4ed8;
+    out property <color> wash: accent.with-alpha(dark ? 0.16 : 0.10);
     out property <color> tint: dark ? #1e3a5f : #dbeafe;
     out property <color> red: dark ? #fb8293 : #dc304a;
     out property <color> green: dark ? #4fdaad : #028763;
