@@ -1,10 +1,13 @@
 use super::{
     RunOptions,
-    cli::{build_id, identifier, image_ref, run},
+    cli::{build_id, identifier, image_ref, run, run_with_stdin},
 };
 use anyhow::{Result, bail, ensure};
 use regex::Regex;
-use std::sync::LazyLock;
+use std::{
+    io::{Seek, Write},
+    sync::LazyLock,
+};
 
 fn change(args: &[&str], timeout: u64) -> Result<String> {
     let output = run(args, timeout)?;
@@ -93,10 +96,12 @@ pub(super) fn run_args(options: &RunOptions) -> Result<Vec<String>> {
     for entry in &options.env {
         // A bare key would inherit the desktop process's environment.
         ensure!(
-            ENV.is_match(entry) && !entry.contains('\0'),
+            ENV.is_match(entry) && !entry.contains(['\0', '\n', '\r']),
             "Environment entries must use KEY=value."
         );
-        args.extend(["--env".into(), entry.clone()]);
+    }
+    if !options.env.is_empty() {
+        args.extend(["--env-file".into(), "/dev/stdin".into()]);
     }
     for volume in &options.volumes {
         let name = identifier(&volume.name, "volume")?;
@@ -105,7 +110,11 @@ pub(super) fn run_args(options: &RunOptions) -> Result<Vec<String>> {
             path.starts_with('/') && path.len() > 1 && !path.contains([',', '"', '\0', '\r', '\n']),
             "Provide an absolute container directory for the volume."
         );
-        let mode = if volume.read_only { ",readonly" } else { "" };
+        let mode = if volume.read_only {
+            ",readonly,volume-nocopy"
+        } else {
+            ""
+        };
         args.extend([
             "--mount".into(),
             format!("type=volume,src={name},dst={path}{mode}"),
@@ -123,7 +132,18 @@ pub(super) fn run_args(options: &RunOptions) -> Result<Vec<String>> {
 
 pub fn run_image(options: &RunOptions) -> Result<String> {
     let args = run_args(options)?;
-    change(&args.iter().map(String::as_str).collect::<Vec<_>>(), 120)
+    let argv = args.iter().map(String::as_str).collect::<Vec<_>>();
+    if options.env.is_empty() {
+        return change(&argv, 120);
+    }
+    // Keep values out of process arguments. The anonymous file has no path
+    // for another process to replace between validation and opening it.
+    let mut input = tempfile::tempfile()?;
+    for entry in &options.env {
+        writeln!(input, "{entry}")?;
+    }
+    input.rewind()?;
+    Ok(run_with_stdin(&argv, 120, input)?.stdout.trim().to_owned())
 }
 
 pub(super) fn prune_args(kind: &str) -> Result<&'static [&'static str]> {

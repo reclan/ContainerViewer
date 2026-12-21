@@ -6,7 +6,7 @@ use serde_json::Value;
 use slint::{ComponentHandle, ModelRc, VecModel};
 use std::{
     fmt::Write,
-    process::{Command, Stdio},
+    process::Stdio,
     sync::atomic::{AtomicU64, Ordering},
     thread,
 };
@@ -147,8 +147,8 @@ fn launch_terminal(id: &str, shell: &str) -> Result<()> {
     ] {
         // A terminal emulator creates the TTY. Pass each argument separately,
         // without invoking a shell on the host or interpolating a command string.
-        let status = Command::new(terminal)
-            .args([flag, "docker", "exec", "-it", "--", id, shell])
+        let status = docker::terminal_command(terminal, flag)?
+            .args(["exec", "-it", "--", id, shell])
             .stdin(Stdio::null())
             .stdout(Stdio::null())
             .stderr(Stdio::null())
@@ -198,7 +198,10 @@ fn render(page: i32, key: &str, tab: &str) -> Result<String> {
                 ("Driver", volume.driver),
                 ("Scope", volume.scope),
                 ("Created", date(&volume.created)),
-                ("Size", size(volume.size)),
+                (
+                    "Size",
+                    volume.size.map(size).unwrap_or_else(|| "Unknown".into()),
+                ),
                 ("Containers", volume.links.to_string()),
                 ("Project", volume.project),
                 ("Mountpoint", volume.mountpoint),

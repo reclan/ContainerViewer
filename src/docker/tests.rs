@@ -133,10 +133,10 @@ fn run_command_keeps_values_as_literal_arguments() {
             "127.0.0.1:8080:80/tcp",
             "--publish",
             "127.0.0.1::53/udp",
-            "--env",
-            "GREETING=Hello, $HOME",
+            "--env-file",
+            "/dev/stdin",
             "--mount",
-            "type=volume,src=data,dst=/my data,readonly",
+            "type=volume,src=data,dst=/my data,readonly,volume-nocopy",
             "--",
             "registry.local:3000/app:test",
             "echo",
@@ -158,6 +158,8 @@ fn refuse_flags_and_host_mounts() {
         env: vec!["HOME".into()],
         ..Default::default()
     };
+    assert!(actions::run_args(&options).is_err());
+    options.env = vec!["VAR=x\nHOME".into()];
     assert!(actions::run_args(&options).is_err());
     options.env.clear();
     options.volumes.push(RunVolume {

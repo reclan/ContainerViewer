@@ -1,6 +1,7 @@
 //! Synchronous Docker Engine operations. Invoke from a worker, never the UI thread.
 mod actions;
 mod cli;
+mod context;
 mod disk;
 mod files;
 mod model;
@@ -8,6 +9,7 @@ mod model;
 mod tests;
 
 pub use actions::*;
+pub use context::{command, terminal_command};
 pub use disk::{disk, volumes};
 pub use files::{files, read_file};
 pub use model::*;

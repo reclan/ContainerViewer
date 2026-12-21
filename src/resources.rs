@@ -412,12 +412,12 @@ impl Data {
                         status: if used { "In use" } else { "Unused" }.into(),
                         tone: if used { 1 } else { 0 },
                         info: v.driver.as_str().into(),
-                        extra: bytes(v.size).into(),
+                        extra: v.size.map(bytes).unwrap_or_else(|| "—".into()).into(),
                         value: v.links.to_string().into(),
                         last: age(&v.created).into(),
                         ..Default::default()
                     },
-                    numeric(sort, v.size, v.links, &v.created),
+                    numeric(sort, v.size.unwrap_or_default(), v.links, &v.created),
                 );
             }
         } else if page == 4 {

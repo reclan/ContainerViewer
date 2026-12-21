@@ -1,6 +1,6 @@
 use super::{
     DiskCategory, DiskItem, Volume,
-    cli::{Fields, JSON, bytes, inspect_many, iso, json, rows},
+    cli::{Fields, JSON, bytes, inspect_many, iso, json, rows, run},
 };
 use anyhow::Result;
 use serde_json::Value;
@@ -11,25 +11,49 @@ fn details() -> Result<Value> {
 }
 
 pub fn volumes() -> Result<Vec<Volume>> {
-    let data = details()?;
-    let names: Vec<_> = data.list("Volumes").iter().map(|v| v.s("Name")).collect();
+    let inventory = run(&["volume", "ls", "--quiet"], 30)?;
+    let names: Vec<_> = inventory.stdout.lines().filter(|s| !s.is_empty()).collect();
+    if names.is_empty() {
+        return Ok(Vec::new());
+    }
+    // system df can omit non-local drivers or fail independently of volume ls.
+    let data = details().unwrap_or(Value::Null);
     let usage: HashMap<_, _> = data
         .list("Volumes")
         .iter()
         .map(|v| (v.s("Name"), v))
         .collect();
     let volumes = inspect_many("volume", &names)?;
+    let mut fallback = HashMap::<String, usize>::new();
+    if volumes.iter().any(|v| !usage.contains_key(v.s("Name"))) {
+        for c in super::containers()? {
+            let mounted: std::collections::HashSet<_> = c
+                .mounts
+                .into_iter()
+                .filter(|m| m.r#type == "volume")
+                .map(|m| m.name)
+                .collect();
+            for name in mounted {
+                *fallback.entry(name).or_default() += 1;
+            }
+        }
+    }
     Ok(volumes
         .iter()
         .map(|row| {
-            let summary = usage.get(row.s("Name")).copied().unwrap_or(&Value::Null);
+            let summary = usage.get(row.s("Name"));
             Volume {
                 name: row.text("Name"),
                 driver: row.text("Driver"),
                 mountpoint: row.text("Mountpoint"),
                 created: iso(row.s("CreatedAt")),
-                size: bytes(summary.s("Size")),
-                links: summary.count("Links"),
+                size: summary
+                    .map(|v| v.s("Size"))
+                    .filter(|s| s.starts_with(|ch: char| ch.is_ascii_digit()))
+                    .map(bytes),
+                links: summary
+                    .map(|v| v.count("Links"))
+                    .unwrap_or_else(|| fallback.get(row.s("Name")).copied().unwrap_or(0)),
                 scope: row.text("Scope"),
                 project: row["Labels"].text("com.docker.compose.project"),
             }

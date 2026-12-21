@@ -32,12 +32,18 @@ fn drain(pipe: impl Read + Send + 'static) -> mpsc::Receiver<io::Result<Vec<u8>>
     rx
 }
 
-fn execute(args: &[&str], seconds: u64, allow_vanished: bool) -> Result<Output> {
+fn execute(
+    mut command: Command,
+    args: &[&str],
+    seconds: u64,
+    allow_vanished: bool,
+    stdin: Stdio,
+) -> Result<Output> {
     let timeout = Duration::from_secs(seconds);
     let start = Instant::now();
-    let mut child = Command::new("docker")
+    let mut child = command
         .args(args)
-        .stdin(Stdio::null())
+        .stdin(stdin)
         .stdout(Stdio::piped())
         .stderr(Stdio::piped())
         .spawn()
@@ -78,8 +84,24 @@ fn execute(args: &[&str], seconds: u64, allow_vanished: bool) -> Result<Output> 
     Ok(Output { stdout, stderr })
 }
 
+// This one discovery call must be unbound. It never reaches the daemon.
+pub(super) fn active_context() -> Result<String> {
+    Ok(execute(
+        Command::new("docker"),
+        &["context", "show"],
+        10,
+        false,
+        Stdio::null(),
+    )?
+    .stdout)
+}
+
 pub(super) fn run(args: &[&str], seconds: u64) -> Result<Output> {
-    execute(args, seconds, false)
+    execute(super::command()?, args, seconds, false, Stdio::null())
+}
+
+pub(super) fn run_with_stdin(args: &[&str], seconds: u64, input: std::fs::File) -> Result<Output> {
+    execute(super::command()?, args, seconds, false, input.into())
 }
 
 pub(super) fn inspect_many(kind: &str, ids: &[&str]) -> Result<Vec<Value>> {
@@ -87,7 +109,7 @@ pub(super) fn inspect_many(kind: &str, ids: &[&str]) -> Result<Vec<Value>> {
     for batch in ids.chunks(100) {
         let mut args = vec![kind, "inspect", "--"];
         args.extend_from_slice(batch);
-        let output = execute(&args, 30, true)?;
+        let output = execute(super::command()?, &args, 30, true, Stdio::null())?;
         objects.extend(serde_json::from_str::<Vec<Value>>(&output.stdout)?);
     }
     Ok(objects)

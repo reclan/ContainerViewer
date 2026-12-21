@@ -821,6 +821,7 @@ dependencies = [
  "shell-words",
  "slint",
  "slint-build",
+ "tempfile",
  "wait-timeout",
 ]
 

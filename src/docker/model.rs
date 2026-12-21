@@ -70,7 +70,7 @@ pub struct LogLine {
     pub message: String,
 }
 
-#[derive(Debug, Clone, Default)]
+#[derive(Debug, Clone, Default, PartialEq)]
 pub struct Image {
     pub id: String,
     pub repository: String,
@@ -90,19 +90,19 @@ pub struct Layer {
     pub comment: String,
 }
 
-#[derive(Debug, Clone, Default)]
+#[derive(Debug, Clone, Default, PartialEq)]
 pub struct Volume {
     pub name: String,
     pub driver: String,
     pub mountpoint: String,
     pub created: String,
-    pub size: u64,
+    pub size: Option<u64>,
     pub links: usize,
     pub scope: String,
     pub project: String,
 }
 
-#[derive(Debug, Clone, Default)]
+#[derive(Debug, Clone, Default, PartialEq)]
 pub struct Build {
     pub ref_id: String,
     pub name: String,

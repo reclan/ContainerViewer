@@ -16,7 +16,22 @@ use std::{
 const FAKE: &str = r#"#!/bin/sh
 set -eu
 printf '%s\000' "$@" >> argv
+if [ "$CONTAINER_VIEWER_CLI_TEST" = "confirmation_stays_on_original_context" ]; then
+    if [ "$1 $2" = "context show" ]; then
+        if [ -f switched ]; then printf 'second\n'; else printf 'first\n'; fi
+        exit 0
+    fi
+    [ "$DOCKER_CONTEXT" = "first" ] || exit 3
+fi
 case "$1 $2" in
+    'volume ls') printf 'external\n' ;;
+    'system df') exit 1 ;;
+    'volume inspect') printf '%s\n' '[{"Name":"external","Driver":"plugin"}]' ;;
+    'container ls') printf 'abc Up\n' ;;
+    'container inspect') printf '%s\n' '[{"Id":"abc","Mounts":[{"Name":"external","Type":"volume"},{"Name":"external","Type":"volume"}]}]' ;;
+    'container run')
+        while IFS= read -r entry; do printf '%s\n' "$entry" >> stdin; done
+        printf 'done\n' ;;
     'buildx history')
         case "$3" in
             ls) printf '%s\n' '{"ref":"default/node/abc123","name":"app","status":"Completed","total_steps":4,"cached_steps":2}' ;;
@@ -79,7 +94,11 @@ fn isolated(test: &str, check: impl FnOnce()) {
         .env("PATH", env::join_paths([dir]).unwrap())
         .env(
             "DOCKER_HOST",
-            format!("unix://{}/disabled.sock", dir.display()),
+            if test == "confirmation_stays_on_original_context" {
+                String::new()
+            } else {
+                format!("unix://{}/disabled.sock", dir.display())
+            },
         )
         .output()
         .unwrap();
@@ -102,6 +121,59 @@ fn invocation(expected: &[&str]) {
 fn changed(result: anyhow::Result<String>, expected: &[&str]) {
     assert_eq!(result.unwrap(), "done");
     invocation(expected);
+}
+
+#[test]
+fn confirmation_stays_on_original_context() {
+    isolated("confirmation_stays_on_original_context", || {
+        let volume = docker::inspect("volume", "external").unwrap();
+        assert_eq!(volume["Name"], "external");
+        invocation(&["context", "show", "volume", "inspect", "--", "external"]);
+        fs::write("switched", "second").unwrap();
+        changed(
+            docker::remove_volume("external"),
+            &["volume", "rm", "--", "external"],
+        );
+        changed(
+            docker::prune("volumes"),
+            &["volume", "prune", "--all", "--force"],
+        );
+    });
+}
+
+#[test]
+fn volume_inventory_survives_unavailable_disk_usage() {
+    isolated("volume_inventory_survives_unavailable_disk_usage", || {
+        let volumes = docker::volumes().unwrap();
+        assert_eq!(volumes.len(), 1);
+        assert_eq!(volumes[0].name, "external");
+        assert_eq!(volumes[0].links, 1);
+        assert_eq!(volumes[0].size, None);
+        invocation(&[
+            "volume",
+            "ls",
+            "--quiet",
+            "system",
+            "df",
+            "--verbose",
+            "--format",
+            "{{json .}}",
+            "volume",
+            "inspect",
+            "--",
+            "external",
+            "container",
+            "ls",
+            "--all",
+            "--no-trunc",
+            "--format",
+            "{{.ID}} {{.Status}}",
+            "container",
+            "inspect",
+            "--",
+            "abc",
+        ]);
+    });
 }
 
 #[test]
@@ -161,7 +233,7 @@ fn run_keeps_arguments_after_image_literal() {
                 container: 80,
                 protocol: "tcp".into(),
             }],
-            env: vec!["TEXT=--network=host\n$HOME".into()],
+            env: vec!["TEXT=--network=host $HOME".into(), "OTHER= a=b ".into()],
             volumes: vec![RunVolume {
                 name: "cache".into(),
                 destination: "/some path".into(),
@@ -185,10 +257,10 @@ fn run_keeps_arguments_after_image_literal() {
                 "demo",
                 "--publish",
                 "127.0.0.1:8080:80/tcp",
-                "--env",
-                "TEXT=--network=host\n$HOME",
+                "--env-file",
+                "/dev/stdin",
                 "--mount",
-                "type=volume,src=cache,dst=/some path,readonly",
+                "type=volume,src=cache,dst=/some path,readonly,volume-nocopy",
                 "--",
                 "app:latest",
                 "--privileged",
@@ -196,6 +268,10 @@ fn run_keeps_arguments_after_image_literal() {
                 "$(echo hello)",
                 "--",
             ],
+        );
+        assert_eq!(
+            fs::read_to_string("stdin").unwrap(),
+            "TEXT=--network=host $HOME\nOTHER= a=b \n"
         );
     });
 }
