@@ -34,9 +34,13 @@ component Reading inherits Rectangle {
 
 component Plot inherits Rectangle {
     in property <int> index;
-    in property <image> icon;
-    in property <color> ink;
-    in property <color> secondary;
+    private property <image> icon: index == 0 ? @image-url("icons/cpu.svg")
+        : index == 1 ? @image-url("icons/memory-stick.svg")
+        : index == 2 ? @image-url("icons/activity.svg")
+        : index == 3 ? @image-url("icons/network.svg") : @image-url("icons/hard-drive.svg");
+    private property <color> ink: index == 0 || index == 3 ? Theme.accent : index == 2 ? Theme.green
+        : Theme.dark ? #b59af9 : #8053ca;
+    private property <color> secondary: index == 3 ? Theme.green : Theme.amber;
     private property <bool> paired: root.index >= 3;
     private property <Metric> metric: View.charts[root.index];
     private property <Metric> other: View.charts[root.index + 1];
@@ -106,10 +110,13 @@ component Plot inherits Rectangle {
 
 export component Charts inherits Rectangle {
     in property <bool> expanded;
+    private property <bool> narrow: self.width < 650px;
     background: root.expanded ? Theme.line : Theme.panel;
     clip: true;
     if !root.expanded && View.charts.length >= 11: HorizontalLayout {
-        padding-top: 12px; padding-left: 14px; padding-right: 14px; spacing: 14px;
+        padding-top: root.narrow ? 7px : 12px;
+        padding-left: root.narrow ? 8px : 14px; padding-right: self.padding-left;
+        spacing: root.narrow ? 8px : 14px;
         for i in 4: Rectangle {
             private property <Metric> metric: View.charts[7 + i];
             min-width: 0px;
@@ -121,7 +128,7 @@ export component Charts inherits Rectangle {
             }
             Label {
                 x: 0px; y: 19px; width: parent.width; height: self.preferred-height;
-                text: parent.metric.value; font-size: i < 2 ? 18px : root.width < 950px ? 12px : 15px;
+                text: parent.metric.value; font-size: i < 2 ? (root.narrow ? 15px : 18px) : root.width < 950px ? 12px : 15px;
                 font-weight: 600; font-family: Theme.mono; wrap: word-wrap; max-lines: 2;
             }
             if i < 2: Image {
@@ -133,26 +140,23 @@ export component Charts inherits Rectangle {
     if root.expanded && View.charts.length >= 7: ScrollView {
         horizontal-scrollbar-policy: always-off;
         content-width: self.visible-width;
-        content-height: max(180px, self.visible-height);
+        content-height: max(root.narrow ? 360px : 180px, self.visible-height);
         VerticalLayout {
             x: 0px; y: 0px; width: parent.content-width; height: parent.content-height;
             spacing: 1px;
             HorizontalLayout {
                 spacing: 1px;
-                Plot { index: 0; icon: @image-url("icons/cpu.svg"); ink: Theme.accent; }
-                Plot { index: 1; icon: @image-url("icons/memory-stick.svg"); ink: Theme.dark ? #b59af9 : #8053ca; }
-                Plot { index: 2; icon: @image-url("icons/activity.svg"); ink: Theme.green; }
+                Plot { index: 0; }
+                if !root.narrow: Plot { index: 1; }
+                Plot { index: 2; }
             }
-            HorizontalLayout {
+            if root.narrow: Plot { index: 1; }
+            if root.narrow: Plot { index: 3; }
+            if root.narrow: Plot { index: 5; }
+            if !root.narrow: HorizontalLayout {
                 spacing: 1px;
-                Plot {
-                    index: 3; icon: @image-url("icons/network.svg");
-                    ink: Theme.accent; secondary: Theme.green;
-                }
-                Plot {
-                    index: 5; icon: @image-url("icons/hard-drive.svg");
-                    ink: Theme.dark ? #b59af9 : #8053ca; secondary: Theme.amber;
-                }
+                Plot { index: 3; }
+                Plot { index: 5; }
             }
         }
     }

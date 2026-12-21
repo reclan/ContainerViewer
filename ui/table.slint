@@ -1,4 +1,4 @@
-import { ListView, Spinner } from "std-widgets.slint";
+import { ListView, ScrollView, Spinner } from "std-widgets.slint";
 import { Theme } from "theme.slint";
 import { View, Item } from "state.slint";
 import { Button, Label, Glyph } from "controls.slint";
@@ -297,7 +297,8 @@ export component TelemetryStrip inherits Rectangle {
         if View.page == 0 && View.selected == 0: HorizontalLayout {
             spacing: 14px; horizontal-stretch: 0;
             for metric[i] in View.metrics: Rectangle {
-                width: values.preferred-width;
+                width: i == 2 && root.width < 550px ? 0px : values.preferred-width;
+                visible: self.width > 0px;
                 values := HorizontalLayout {
                     spacing: 6px; cross-axis-alignment: center;
                     Label { text: metric.title; color: Theme.muted; font-size: 11px; }
@@ -326,10 +327,19 @@ export component Resources inherits Rectangle {
     background: Theme.panel;
     VerticalLayout {
         if View.page == 0: TelemetryStrip {}
-        Row { header: true; }
-        list := ListView {
-            vertical-stretch: 1; horizontal-scrollbar-policy: always-off;
-            for item[i] in View.rows: Row { item: item; alternate: mod(i, 2) == 1; }
+        // Scroll column headers and rows together when zoom leaves too little width.
+        columns := ScrollView {
+            min-width: 0; min-height: 0; vertical-stretch: 1; vertical-scrollbar-policy: always-off;
+            content-width: max(self.visible-width, View.page == 3 ? 660px : 730px);
+            content-height: self.visible-height;
+            VerticalLayout {
+                x: 0; y: 0; width: columns.content-width; height: columns.visible-height;
+                Row { header: true; }
+                ListView {
+                    vertical-stretch: 1; min-height: 0; horizontal-scrollbar-policy: always-off;
+                    for item[i] in View.rows: Row { item: item; alternate: mod(i, 2) == 1; }
+                }
+            }
         }
     }
     if View.rows.length == 0: VerticalLayout {

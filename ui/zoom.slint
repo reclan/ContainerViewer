@@ -1,0 +1,101 @@
+import { Theme } from "theme.slint";
+import { View } from "state.slint";
+import { Button, Glyph, Label } from "controls.slint";
+
+export component ZoomTrigger inherits Rectangle {
+    in property <bool> enabled: true;
+    accessible-enabled: enabled; opacity: enabled ? 1 : 0.55;
+    private property <bool> open: View.dialog == "zoom";
+    width: 49px; height: 18px;
+    border-radius: 3px; border-width: 1px;
+    border-color: hit.has-hover || open ? Theme.strong : transparent;
+    background: hit.has-hover || open ? Theme.hover : transparent;
+    accessible-role: button;
+    accessible-label: "Interface zoom · \{View.zoom}%";
+    accessible-action-default => { if root.enabled { View.dialog = "zoom"; } }
+    Label {
+        text: "\{View.zoom}%"; color: root.open || View.zoom != 100 ? Theme.accent : Theme.muted;
+        font-family: Theme.mono; font-size: 11px; font-weight: 500;
+        horizontal-alignment: center;
+    }
+    Tooltip { text: @markdown("Interface zoom · Ctrl + / −\n\nCtrl+0 to reset"); }
+    hit := TouchArea { enabled: root.enabled; mouse-cursor: pointer; clicked => { View.dialog = "zoom"; } }
+}
+
+component ZoomKey inherits Button {
+    flat: true; width: 24px; height: 22px; inset: 4px;
+    ink: Theme.text; border-radius: 3px;
+}
+
+export component ZoomPicker inherits FocusScope {
+    in property <length> anchor;
+    private property <[int]> presets: [75, 85, 90, 100, 110, 125, 150];
+    private property <int> cursor: -1;
+
+    init => { self.focus(); }
+    function choose(value: int) {
+        View.dialog = "";
+        View.change-zoom(value);
+    }
+    capture-key-pressed(e) => {
+        if e.text == Key.Escape { View.dialog = ""; }
+        if e.text == Key.DownArrow { root.cursor = min(root.cursor + 1, root.presets.length - 1); }
+        if e.text == Key.UpArrow { root.cursor = root.cursor < 0 ? root.presets.length - 1 : max(0, root.cursor - 1); }
+        if e.text == Key.Return && root.cursor >= 0 { root.choose(root.presets[root.cursor]); }
+        accept
+    }
+    TouchArea { clicked => { View.dialog = ""; } scroll-event(_) => { accept } }
+    Rectangle {
+        width: 196px; height: content.preferred-height;
+        x: clamp(root.anchor - self.width, 6px, root.width - self.width - 6px);
+        y: root.height - 29px - self.height;
+        background: Theme.panel; border-width: 1px; border-color: Theme.line; border-radius: 5px;
+        drop-shadow-color: Theme.dark ? #0009 : #10192830;
+        drop-shadow-blur: 14px; drop-shadow-offset-y: 3px;
+        TouchArea {}
+        content := VerticalLayout {
+            padding: 5px; spacing: 2px;
+            Label {
+                height: 21px; horizontal-alignment: center; font-size: 10.5px; color: Theme.muted;
+                text: "Ctrl + wheel   ·   Ctrl+0 reset";
+            }
+            Rectangle { height: 1px; background: Theme.subtle; }
+            for percent[i] in root.presets: Rectangle {
+                height: 24px; border-radius: 3px;
+                background: percent == View.zoom ? Theme.wash : hit.has-hover || i == root.cursor ? Theme.hover : transparent;
+                accessible-role: button; accessible-label: "\{percent}%"; accessible-action-default => { root.choose(percent); }
+                HorizontalLayout {
+                    padding-left: 9px; padding-right: 9px; cross-axis-alignment: center; spacing: 8px;
+                    Label {
+                        text: "\{percent}%"; font-family: Theme.mono; font-size: 11.5px; width: 39px;
+                        color: percent == View.zoom ? Theme.accent : Theme.text;
+                    }
+                    Label { font-size: 11px; text: percent == 100 ? "Default" : ""; color: Theme.dim; }
+                    if percent == View.zoom: Glyph { source: @image-url("icons/check.svg"); colorize: Theme.accent; size: 13px; }
+                }
+                hit := TouchArea { mouse-cursor: pointer; clicked => { root.choose(percent); } }
+            }
+            Rectangle { height: 1px; background: Theme.subtle; }
+            HorizontalLayout {
+                height: 31px; padding-left: 3px; padding-right: 3px; spacing: 4px; cross-axis-alignment: center;
+                ZoomKey {
+                    width: 56px; label: "Reset"; tip: "Reset zoom · Ctrl+0";
+                    enabled: View.zoom != 100; clicked => { root.choose(100); }
+                }
+                Rectangle { width: 1px; height: 15px; background: Theme.line; }
+                ZoomKey {
+                    label: "−"; tip: "Zoom out · Ctrl+−"; enabled: View.zoom > 75;
+                    clicked => { View.change-zoom(View.zoom - 10); }
+                }
+                Label {
+                    text: "\{View.zoom}%"; font-family: Theme.mono; font-size: 12px;
+                    font-weight: 600; horizontal-alignment: center;
+                }
+                ZoomKey {
+                    label: "+"; tip: "Zoom in · Ctrl++"; enabled: View.zoom < 150;
+                    clicked => { View.change-zoom(View.zoom + 10); }
+                }
+            }
+        }
+    }
+}
