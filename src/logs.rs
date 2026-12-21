@@ -3,6 +3,8 @@ use crate::{AppWindow, LogEntry, LogSource, LogState, docker};
 use chrono::{DateTime, Local};
 use slint::{Color, ComponentHandle, Model, VecModel};
 use std::fmt::Write as _;
+use std::io::{self, Write as _};
+use std::path::Path;
 use std::rc::Rc;
 use std::sync::{
     Arc,
@@ -14,10 +16,30 @@ const COLORS: [u32; 7] = [
     0x66d6ff, 0xbdabff, 0x64e1b4, 0xffa689, 0xf3c679, 0xf4a9e5, 0x8faeff,
 ];
 
+fn save_log(path: &Path, text: &str) -> io::Result<()> {
+    // Logs may contain credentials. Create a private file atomically and refuse
+    // existing files, including symlinks and paths replaced after the chooser.
+    let mut options = std::fs::OpenOptions::new();
+    options.write(true).create_new(true);
+    #[cfg(unix)]
+    std::os::unix::fs::OpenOptionsExt::mode(&mut options, 0o600);
+    let mut file = options.open(path)?;
+    file.write_all(text.as_bytes())?;
+    file.sync_all()
+}
+
 pub fn init(ui: &AppWindow) {
     let logs = ui.global::<LogState>();
     let weak = ui.as_weak();
     let requests = Arc::new(AtomicUsize::new(0));
+    let cancel = requests.clone();
+    logs.on_interrupt(move || {
+        cancel.fetch_add(1, Ordering::Relaxed);
+        if let Some(ui) = weak.upgrade() {
+            ui.global::<LogState>().set_loading(false);
+        }
+    });
+    let weak = ui.as_weak();
     logs.on_fetch(move |reset| {
         if let Some(ui) = weak.upgrade() {
             fetch(&ui, reset, requests.clone());
@@ -27,6 +49,9 @@ pub fn init(ui: &AppWindow) {
     logs.on_toggle_source(move |id| {
         let Some(ui) = weak.upgrade() else { return };
         let logs = ui.global::<LogState>();
+        if logs.get_paused() {
+            return;
+        }
         let mut items: Vec<_> = logs.get_sources().iter().collect();
         let all = items.iter().all(|c| c.selected);
         for source in &mut items {
@@ -60,21 +85,21 @@ pub fn init(ui: &AppWindow) {
         let weak = ui.as_weak();
         thread::spawn(move || {
             let name = format!("docker-logs-{}.log", Local::now().format("%Y%m%d-%H%M%S"));
-            let Some(path) = rfd::FileDialog::new().set_file_name(name).save_file() else {
+            let Some(path) = rfd::FileDialog::new()
+                .set_title("Save logs to a new file")
+                .set_file_name(name)
+                .save_file()
+            else {
                 return;
             };
-            let mut file = std::fs::OpenOptions::new();
-            file.write(true).create(true).truncate(true);
-            // Logs may contain credentials. Create private exports on shared machines.
-            #[cfg(unix)]
-            std::os::unix::fs::OpenOptionsExt::mode(&mut file, 0o600);
-            let result = file
-                .open(path)
-                .and_then(|mut f| std::io::Write::write_all(&mut f, text.as_bytes()));
+            let result = save_log(&path, &text);
             let _ = weak.upgrade_in_event_loop(move |ui| {
                 let logs = ui.global::<LogState>();
                 match result {
                     Ok(()) => logs.set_notice("Logs saved".into()),
+                    Err(e) if e.kind() == io::ErrorKind::AlreadyExists => {
+                        logs.set_notice("File exists. Choose a new name.".into())
+                    }
                     Err(e) => logs.set_notice(format!("Save failed: {e}").into()),
                 }
             });
@@ -110,12 +135,12 @@ pub fn refresh(ui: &AppWindow, containers: &[docker::Container], only_id: &str) 
             selected: all || previous.iter().any(|item| item.selected && item.id == c.id),
         })
         .collect();
-    if changed || sources != previous {
-        set_sources(&logs, sources);
-        logs.invoke_fetch(true);
-    } else if !logs.get_paused() && logs.get_tracking() {
-        logs.invoke_fetch(false);
+    // Queue the latest inventory separately from the visible snapshot. Fetch
+    // applies it on resume, even if every source vanished while paused.
+    if logs.get_next_sources().iter().ne(sources.iter().cloned()) {
+        logs.set_next_sources(Rc::new(VecModel::from(sources)).into());
     }
+    logs.invoke_fetch(changed);
 }
 
 pub fn deactivate(ui: &AppWindow) {
@@ -145,16 +170,29 @@ fn set_sources(logs: &LogState<'_>, sources: Vec<LogSource>) {
         n => format!("{n} containers").into(),
     });
     logs.set_sources(Rc::new(VecModel::from(sources)).into());
+    logs.set_next_sources(logs.get_sources());
 }
 
 fn fetch(ui: &AppWindow, reset: bool, requests: Arc<AtomicUsize>) {
     let logs = ui.global::<LogState>();
-    if reset {
+    if !logs.get_active() {
+        logs.invoke_interrupt();
+        clear(&logs);
+        return;
+    }
+    if logs.get_paused() || (!reset && !logs.get_tracking()) {
+        return;
+    }
+    let sources_changed = logs.get_next_sources().iter().ne(logs.get_sources().iter());
+    if sources_changed {
+        set_sources(&logs, logs.get_next_sources().iter().collect());
+    }
+    if reset || sources_changed {
         // Stop scheduling work for the previous filter or detail pane and ignore late results.
-        requests.fetch_add(1, Ordering::Relaxed);
+        logs.invoke_interrupt();
         clear(&logs);
     }
-    if !logs.get_active() || logs.get_loading() || logs.get_selection_count() == 0 {
+    if logs.get_loading() || logs.get_selection_count() == 0 {
         return;
     }
     let revision = requests.load(Ordering::Relaxed);
@@ -209,6 +247,9 @@ fn fetch(ui: &AppWindow, reset: bool, requests: Arc<AtomicUsize>) {
                 return;
             }
             logs.set_loading(false);
+            if logs.get_paused() || !logs.get_tracking() {
+                return;
+            }
             logs.set_error(errors.join("  ·  ").into());
             let records: Vec<_> = rows
                 .into_iter()
@@ -268,4 +309,40 @@ fn export_text(logs: &LogState<'_>) -> String {
         let _ = writeln!(text, "{} {}", row.stream, row.message);
     }
     text
+}
+
+#[cfg(all(test, unix))]
+mod tests {
+    use super::*;
+    use std::fs;
+    use std::os::unix::fs::{PermissionsExt, symlink};
+
+    #[test]
+    fn export_is_private_and_never_replaces_a_file_or_symlink() -> io::Result<()> {
+        let dir =
+            std::env::temp_dir().join(format!("container-viewer-log-test-{}", std::process::id()));
+        fs::create_dir(&dir)?;
+        let file = dir.join("output.log");
+        let link = dir.join("link.log");
+        save_log(&file, "first line\n")?;
+        assert_eq!(fs::metadata(&file)?.permissions().mode() & 0o777, 0o600);
+        assert_eq!(
+            save_log(&file, "second").unwrap_err().kind(),
+            io::ErrorKind::AlreadyExists
+        );
+        symlink(&file, &link)?;
+        assert_eq!(
+            save_log(&link, "third").unwrap_err().kind(),
+            io::ErrorKind::AlreadyExists
+        );
+        assert_eq!(fs::read_to_string(&file)?, "first line\n");
+        fs::remove_file(&file)?;
+        assert_eq!(
+            save_log(&link, "fourth").unwrap_err().kind(),
+            io::ErrorKind::AlreadyExists
+        );
+        assert!(!file.exists());
+        fs::remove_file(link)?;
+        fs::remove_dir(dir)
+    }
 }
