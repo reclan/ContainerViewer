@@ -314,25 +314,41 @@ pub fn handle(ui: &AppWindow, state: &State, action: &str, key: &str) {
             if ids.is_empty() {
                 return;
             }
+            let skipped = if key.is_empty() {
+                match page {
+                    1 => exclude_used_images(&mut ids, &d.images),
+                    3 => keep_removable_volumes(&mut ids, &d.volumes),
+                    _ => 0,
+                }
+            } else {
+                0
+            };
+            if ids.is_empty() {
+                let message = if page == 3 {
+                    "No selected volumes are eligible for bulk deletion."
+                } else {
+                    "All selected images are in use."
+                };
+                notice(ui, message, true);
+                return;
+            }
             if let Err(e) = preflight_delete(&d, page, &ids) {
                 notice(ui, &e.to_string(), true);
                 return;
             }
             v.set_deleting_selection(key.is_empty());
-            if page == 1 {
-                let skipped = if key.is_empty() {
-                    exclude_used_images(&mut ids, &d.images)
+            if matches!(page, 1 | 3) {
+                let mut prompt = if page == 3 {
+                    "Deleting these volumes permanently removes all their data.".to_owned()
                 } else {
-                    0
+                    "Docker will remove the following image references.".to_owned()
                 };
-                if ids.is_empty() {
-                    notice(ui, "All selected images are in use.", true);
-                    return;
-                }
-                let mut prompt = "Docker will remove the following image references.".to_owned();
-                if skipped > 0 {
+                if skipped > 0 && page == 3 {
+                    prompt.push_str(&format!(" Skipping {skipped} in use or unverified."));
+                } else if skipped > 0 {
                     prompt.push_str(&format!(" Skipping {skipped} in use by containers."));
-                } else if !key.is_empty()
+                } else if page == 1
+                    && !key.is_empty()
                     && d.images
                         .iter()
                         .any(|i| i.containers > 0 && image_ref(i) == key)
@@ -363,7 +379,6 @@ pub fn handle(ui: &AppWindow, state: &State, action: &str, key: &str) {
                 })
                 .collect::<Vec<_>>();
             let risk = match page {
-                3 => "All data in these volumes will be permanently lost.",
                 4 => "The selected build history will be permanently deleted.",
                 0 => {
                     "Stop containers before deleting them. Writable container layers will be lost. Volumes are kept."
@@ -415,6 +430,37 @@ pub fn handle(ui: &AppWindow, state: &State, action: &str, key: &str) {
         }
         _ => {}
     }
+}
+
+fn keep_removable_volumes(ids: &mut Vec<String>, volumes: &[docker::Volume]) -> usize {
+    let unused: HashSet<_> = volumes
+        .iter()
+        .filter(|v| v.batch_removable())
+        .map(|v| v.name.as_str())
+        .collect();
+    let before = ids.len();
+    ids.retain(|id| unused.contains(id.as_str()));
+    before - ids.len()
+}
+
+fn check_volume_targets(
+    target: &str,
+    previous: &HashMap<String, docker::Volume>,
+    current: &[docker::Volume],
+) -> Result<()> {
+    let after: HashMap<_, _> = current.iter().map(|v| (v.name.as_str(), v)).collect();
+    for name in target.lines() {
+        ensure!(
+            previous
+                .get(name)
+                .zip(after.get(name))
+                .is_some_and(|(old, new)| {
+                    old.links == Some(0) && new.links == Some(0) && old.same_volume(new)
+                }),
+            "{name} changed or is now in use. No volumes were removed. Review the refreshed list."
+        );
+    }
+    Ok(())
 }
 
 fn exclude_used_images(ids: &mut Vec<String>, images: &[docker::Image]) -> usize {
@@ -476,8 +522,8 @@ fn preflight_delete(data: &crate::resources::Data, page: i32, ids: &[String]) ->
             .filter(|v| selected.contains(v.name.as_str()))
         {
             ensure!(
-                v.links == 0,
-                "{} is in use. No volumes were removed.",
+                v.links == Some(0),
+                "{} is in use or its usage is unknown. No volumes were removed.",
                 v.name
             );
         }
@@ -648,10 +694,27 @@ pub fn submit(ui: &AppWindow, state: &State) {
                 })
             })
         }
+        "delete" if page == 3 => {
+            let previous = {
+                let keys: HashSet<_> = target.lines().collect();
+                state
+                    .borrow()
+                    .volumes
+                    .iter()
+                    .filter(|v| keys.contains(v.name.as_str()))
+                    .map(|v| (v.name.clone(), v.clone()))
+                    .collect()
+            };
+            run(ui, state, &kind, move || {
+                check_volume_targets(&target, &previous, &docker::volumes()?)?;
+                delete_batch(&target, |name| {
+                    docker::remove_checked_volume(&previous[name])
+                })
+            })
+        }
         "delete" => run(ui, state, &kind, move || {
             delete_batch(&target, |id| match page {
                 0 => docker::container_action(id, "delete"),
-                3 => docker::remove_volume(id),
                 4 => docker::remove_build(id),
                 _ => anyhow::bail!("Invalid resource."),
             })
@@ -707,6 +770,41 @@ mod tests {
     use super::*;
 
     #[test]
+    fn volume_batch_skips_used_and_rejects_changes_before_removal() {
+        let volume = |name: &str, links| docker::Volume {
+            name: name.into(),
+            links: Some(links),
+            created: "original".into(),
+            ..Default::default()
+        };
+        let mut current = [volume("cache", 0), volume("db", 2), volume("logs", 0)];
+        let previous = current
+            .iter()
+            .map(|v| (v.name.clone(), v.clone()))
+            .collect();
+        let mut keys = current.iter().map(|v| v.name.clone()).collect();
+        assert_eq!(keep_removable_volumes(&mut keys, &current), 1);
+        assert_eq!(keys, ["cache", "logs"]);
+        let targets = keys.join("\n");
+        assert!(check_volume_targets(&targets, &previous, &current).is_ok());
+        assert!(check_volume_targets(&targets, &previous, &current[..2]).is_err());
+        current[2].links = None;
+        assert!(check_volume_targets(&targets, &previous, &current).is_err());
+        current[2].links = Some(1);
+        assert!(check_volume_targets(&targets, &previous, &current).is_err());
+        current[2].links = Some(0);
+        current[2].created = "replacement".into();
+        assert!(check_volume_targets(&targets, &previous, &current).is_err());
+        current[1].links = Some(0);
+        assert!(check_volume_targets("db", &previous, &current).is_err());
+        current[1].created.clear();
+        current[2].links = None;
+        let mut keys = vec!["cache".into(), "db".into(), "logs".into()];
+        assert_eq!(keep_removable_volumes(&mut keys, &current), 2);
+        assert_eq!(keys, ["cache"]);
+    }
+
+    #[test]
     fn image_batch_skips_used_and_rejects_changed_targets_before_removal() {
         let image = |tag: &str, containers| docker::Image {
             repository: "app".into(),
@@ -754,7 +852,7 @@ mod tests {
         }
         data.volumes.push(docker::Volume {
             name: "app".into(),
-            links: 1,
+            links: Some(1),
             ..Default::default()
         });
         assert!(preflight_delete(&data, 3, &ids).is_err());

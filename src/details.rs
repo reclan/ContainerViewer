@@ -229,7 +229,13 @@ fn render(page: i32, key: &str, tab: &str) -> Result<String> {
                     "Size",
                     volume.size.map(size).unwrap_or_else(|| "Unknown".into()),
                 ),
-                ("Containers", volume.links.to_string()),
+                (
+                    "Containers",
+                    volume
+                        .links
+                        .map(|count| count.to_string())
+                        .unwrap_or_else(|| "Unknown".into()),
+                ),
                 ("Project", volume.project),
                 ("Mountpoint", volume.mountpoint),
             ]))

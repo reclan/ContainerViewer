@@ -362,7 +362,7 @@ fn refresh(ui: &AppWindow, state: &State, force: bool) {
                         }
                         PageData::Volumes(v) => {
                             view.set_volume_count(v.len().to_string().into());
-                            data.volumes = v;
+                            data.replace_volumes(v);
                         }
                         PageData::Builds(v) => {
                             view.set_build_count(v.len().to_string().into());

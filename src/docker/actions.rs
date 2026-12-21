@@ -57,6 +57,20 @@ pub fn remove_volume(name: &str) -> Result<String> {
     change(&["volume", "rm", "--", identifier(name, "volume")?], 120)
 }
 
+// A different client may reuse a name while earlier removals are running.
+pub fn remove_checked_volume(expected: &super::Volume) -> Result<String> {
+    ensure!(
+        expected.links == Some(0),
+        "Volume usage is unknown or the volume is in use."
+    );
+    let row = super::inspect("volume", &expected.name)?;
+    ensure!(
+        expected.same_volume(&super::disk::volume_metadata(&row)),
+        "Volume metadata changed. Refresh the list and review the selection."
+    );
+    remove_volume(&expected.name)
+}
+
 pub fn remove_build(ref_id: &str) -> Result<String> {
     change(&["buildx", "history", "rm", "--", build_id(ref_id)?], 120)
 }
