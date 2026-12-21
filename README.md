@@ -94,4 +94,19 @@ SLINT_BACKEND=winit-femtovg ./target/release/container-viewer
 
 ## Пакет для Ubuntu и Debian
 
-Сценарий `./packaging/build-deb.sh` создаёт в `target/` локальный пакет для текущей архитектуры. Потребуются Cargo, binutils и dpkg-deb. Пакет содержит приложение, значок и ярлык в меню. Сценарий ничего не устанавливает. Для переноса на систему с более старой glibc пересоберите проект на ней.
+Для NVIDIA DGX Spark используйте пакет с суффиксом `_arm64.deb`. В каталоге с загруженным файлом выполните
+
+```sh
+sudo apt install ./container-viewer_0.1.0_arm64.deb
+```
+
+Откройте **ContainerViewer** в меню приложений в графической сессии Spark или выполните `container-viewer` от своего пользователя. Пакет содержит клиент, значок, ярлык и документацию. Rust на целевом компьютере не требуется. Клиент использует установленный Docker CLI и доступные пользователю контексты. Проверить подключение можно командой `docker version`. Для удаления выполните `sudo apt remove container-viewer`.
+
+Для сборки под текущую архитектуру используйте `./packaging/build-deb.sh`. Нужны Cargo, binutils и dpkg-deb. Для сборки ARM64 с компьютера x86-64 дополнительно установите `gcc-aarch64-linux-gnu` и `libc6-dev-arm64-cross`, затем выполните
+
+```sh
+rustup target add aarch64-unknown-linux-gnu
+./packaging/build-deb.sh arm64
+```
+
+Сценарий сохраняет пакет в `target/`. Для совместимости с Ubuntu 24.04 используйте библиотеки целевой архитектуры из Ubuntu 24.04 или более ранней версии. Минимальную версию glibc сценарий определяет по собранному исполняемому файлу.
