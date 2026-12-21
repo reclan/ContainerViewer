@@ -10,6 +10,7 @@ mod resources;
 mod stats;
 mod telemetry;
 mod volume_tools;
+mod zoom;
 use resources::{Data, page_config};
 use serde::{Deserialize, Serialize};
 use slint::{ComponentHandle, Model, Timer, TimerMode};
@@ -23,6 +24,8 @@ struct Settings {
     grouped: bool,
     compact: bool,
     interval: i32,
+    #[serde(default = "zoom::default_percent")]
+    ui_zoom: i32,
 }
 fn prefs_path() -> Option<PathBuf> {
     let dir = std::env::var_os("XDG_CONFIG_HOME")
@@ -38,6 +41,7 @@ fn persist(ui: &AppWindow) {
         grouped: view.get_grouped(),
         compact: view.get_compact(),
         interval: view.get_interval(),
+        ui_zoom: view.get_zoom(),
     };
     if let Some(path) = prefs_path() {
         let result = std::fs::create_dir_all(path.parent().unwrap())
@@ -416,10 +420,12 @@ fn main() -> anyhow::Result<()> {
     // Match the desktop file so compositors can identify the app and its icon.
     slint::set_xdg_app_id("container-viewer")?;
     let view = ui.global::<View>();
+    let mut saved_zoom = zoom::default_percent();
     if let Some(p) = prefs_path()
         .and_then(|f| std::fs::read(f).ok())
         .and_then(|b| serde_json::from_slice::<Settings>(&b).ok())
     {
+        saved_zoom = p.ui_zoom;
         ui.global::<Theme>().set_dark(p.dark);
         view.set_compact(p.compact);
         view.set_grouped(p.grouped);
@@ -494,6 +500,7 @@ fn main() -> anyhow::Result<()> {
         }
     });
     ui.show()?;
+    zoom::install(&ui, saved_zoom);
     navigate(&ui, &state, 0);
     slint::run_event_loop()?;
     Ok(())
@@ -502,6 +509,17 @@ fn main() -> anyhow::Result<()> {
 #[cfg(test)]
 mod tests {
     use super::*;
+    #[test]
+    fn old_settings_default_to_native_dpi() {
+        let old = r#"{"dark":true,"grouped":true,"compact":false,"interval":5}"#;
+        let mut prefs: Settings = serde_json::from_str(old).unwrap();
+        assert_eq!(prefs.ui_zoom, 100);
+        prefs.ui_zoom = 125;
+        let saved = serde_json::to_string(&prefs).unwrap();
+        let prefs: Settings = serde_json::from_str(&saved).unwrap();
+        assert_eq!(prefs.ui_zoom, 125);
+        assert!(prefs.dark);
+    }
     #[test]
     fn inspector_tracks_lifecycle_even_when_row_is_filtered_out() {
         let container = docker::Container {
