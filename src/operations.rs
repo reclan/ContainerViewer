@@ -365,33 +365,36 @@ pub fn handle(ui: &AppWindow, state: &State, action: &str, key: &str) {
                 );
                 return;
             }
-            let names = ids
-                .iter()
-                .map(|k| {
-                    if page == 0 {
+            if page == 4 {
+                match build_targets(ids.iter().map(String::as_str), &d.builds) {
+                    Ok(builds) => dialog(
+                        ui,
+                        action,
+                        &ids.join("\n"),
+                        &build_delete_prompt(&builds),
+                        &format!("Delete ({})", builds.len()),
+                    ),
+                    Err(error) => notice(ui, &error.to_string(), true),
+                }
+            } else if page == 0 {
+                let names = ids
+                    .iter()
+                    .map(|key| {
                         d.containers
                             .iter()
-                            .find(|c| c.id == *k)
-                            .map_or(k.as_str(), |c| c.name.as_str())
-                    } else {
-                        k.as_str()
-                    }
-                })
-                .collect::<Vec<_>>();
-            let risk = match page {
-                4 => "The selected build history will be permanently deleted.",
-                0 => {
-                    "Stop containers before deleting them. Writable container layers will be lost. Volumes are kept."
-                }
-                _ => return,
-            };
-            dialog(
-                ui,
-                action,
-                &ids.join("\n"),
-                &format!("{risk}\n\n{}", names.join("\n")),
-                "Delete",
-            );
+                            .find(|c| c.id == *key)
+                            .map_or(key.as_str(), |c| c.name.as_str())
+                    })
+                    .collect::<Vec<_>>();
+                let risk = "Stop containers before deleting them. Writable container layers will be lost. Volumes are kept.";
+                dialog(
+                    ui,
+                    action,
+                    &ids.join("\n"),
+                    &format!("{risk}\n\n{}", names.join("\n")),
+                    "Delete",
+                );
+            }
         }
         "start" | "stop" | "pause" | "unpause" | "restart" => {
             let d = state.borrow();
@@ -498,6 +501,33 @@ fn check_image_targets<'a>(
         );
     }
     Ok(before)
+}
+
+fn build_targets<'a, 'b>(
+    ids: impl Iterator<Item = &'a str>,
+    builds: &'b [docker::Build],
+) -> Result<Vec<&'b docker::Build>> {
+    let removable = docker::removable_builds(builds);
+    ids.map(|reference| {
+        removable.get(reference).copied().context(
+            "Build history changed or the selection cannot be deleted. No records were removed. Review the refreshed list."
+        )
+    }).collect()
+}
+
+fn build_delete_prompt(builds: &[&docker::Build]) -> String {
+    let mut prompt = String::from(
+        "Delete these build history records and their logs? Built images will be kept.\n",
+    );
+    for build in builds {
+        prompt.push('\n');
+        if build.name != build.ref_id {
+            prompt.push_str(&build.name.replace(['\n', '\r'], " "));
+            prompt.push_str("  ·  ");
+        }
+        prompt.push_str(&build.ref_id);
+    }
+    prompt
 }
 
 fn preflight_delete(data: &crate::resources::Data, page: i32, ids: &[String]) -> Result<()> {
@@ -712,12 +742,13 @@ pub fn submit(ui: &AppWindow, state: &State) {
                 })
             })
         }
-        "delete" => run(ui, state, &kind, move || {
-            delete_batch(&target, |id| match page {
-                0 => docker::container_action(id, "delete"),
-                4 => docker::remove_build(id),
-                _ => anyhow::bail!("Invalid resource."),
-            })
+        "delete" if page == 4 => run(ui, state, &kind, move || {
+            // Recheck the whole batch before deleting the first history record.
+            build_targets(target.lines(), &docker::builds()?)?;
+            delete_batch(&target, docker::remove_build)
+        }),
+        "delete" if page == 0 => run(ui, state, &kind, move || {
+            delete_batch(&target, |id| docker::container_action(id, "delete"))
         }),
         "run" => {
             let mut config = match parse_run(&v.get_ports(), &v.get_mounts(), &v.get_command()) {
@@ -768,6 +799,39 @@ pub fn submit(ui: &AppWindow, state: &State) {
 #[cfg(test)]
 mod tests {
     use super::*;
+
+    #[test]
+    fn build_history_checks_full_refs_and_rejects_active_or_ambiguous_records() {
+        let build = |reference: &str, status: &str| docker::Build {
+            ref_id: reference.into(),
+            name: "same-target".into(),
+            status: status.into(),
+            ..Default::default()
+        };
+        let mut history = vec![
+            build("local/one/a", "Completed"),
+            build("local/two/b", "Error"),
+        ];
+        let target = "local/two/b\nlocal/one/a";
+        let selected = build_targets(target.lines(), &history).unwrap();
+        let prompt = build_delete_prompt(&selected);
+        assert!(prompt.ends_with("same-target  ·  local/two/b\nsame-target  ·  local/one/a"));
+        assert!(build_targets(target.lines(), &history[1..]).is_err());
+        history[0].ref_id = "local/other/a".into();
+        assert!(build_targets(target.lines(), &history).is_err());
+        for status in ["Running", "unknown", ""] {
+            history[0] = build("local/one/a", status);
+            assert!(build_targets(target.lines(), &history).is_err());
+        }
+        history[0] = build("local/one/a", "Failed");
+        history.push(build("local/other/a", "Running"));
+        assert!(build_targets(target.lines(), &history).is_err());
+        assert!(build_targets(["local/two/b"].into_iter(), &history).is_ok());
+        for invalid in ["", "local/one/--all", "one/a\nlocal/two/b"] {
+            let malformed = [build(invalid, "Completed")];
+            assert!(build_targets([invalid].into_iter(), &malformed).is_err());
+        }
+    }
 
     #[test]
     fn volume_batch_skips_used_and_rejects_changes_before_removal() {

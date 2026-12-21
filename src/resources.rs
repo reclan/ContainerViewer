@@ -20,7 +20,7 @@ pub struct Data {
     pub stats: HashMap<String, Stats>,
     pub selected: HashSet<String>,
     pub collapsed: HashSet<String>,
-    pub visible: Vec<String>,
+    pub selectable: Vec<String>,
     pub groups: HashMap<String, Vec<String>>,
     pub history: VecDeque<[f64; 3]>,
     pub request: u64,
@@ -390,7 +390,7 @@ impl Data {
 
     pub fn ids(&self, key: &str) -> Vec<String> {
         if key.is_empty() {
-            self.visible
+            self.selectable
                 .iter()
                 .filter(|k| self.selected.contains(*k))
                 .cloned()
@@ -403,9 +403,22 @@ impl Data {
         }
     }
 
+    fn update_selection(&mut self, rows: &mut [Item]) {
+        self.selectable = rows
+            .iter()
+            .filter(|row| !row.selection_disabled)
+            .map(|row| row.key.to_string())
+            .collect();
+        let selectable: HashSet<_> = self.selectable.iter().collect();
+        self.selected.retain(|id| selectable.contains(id));
+        for row in rows {
+            row.selected = self.selected.contains(row.key.as_str());
+        }
+    }
+
     pub fn toggle_select(&mut self, key: &str) {
         let ids = if key.is_empty() {
-            self.visible.clone()
+            self.selectable.clone()
         } else {
             self.ids(key)
         };
@@ -423,7 +436,7 @@ impl Data {
         let key = view.get_detail_key();
         let targets = self.containers.iter().filter(|c| {
             if self.selected.is_empty() {
-                key == c.id.as_str() && self.visible.contains(&c.id)
+                key == c.id.as_str() && self.selectable.contains(&c.id)
             } else {
                 self.selected.contains(&c.id)
             }
@@ -652,6 +665,7 @@ impl Data {
                 );
             }
         } else if page == 4 {
+            let removable = removable_builds(&self.builds);
             for b in &self.builds {
                 let tone = match b.status.to_lowercase().as_str() {
                     "completed" | "succeeded" => 1,
@@ -672,6 +686,7 @@ impl Data {
                 add(
                     Item {
                         key: b.ref_id.as_str().into(),
+                        selection_disabled: !removable.contains_key(b.ref_id.as_str()),
                         name: b.name.as_str().into(),
                         subtitle: b.ref_id.rsplit('/').next().unwrap_or("").into(),
                         status: status.into(),
@@ -695,10 +710,6 @@ impl Data {
                 );
             }
         }
-        if page == 4 {
-            let longest = self.builds.iter().map(|b| b.name.chars().count()).max();
-            view.set_name_length(longest.unwrap_or_default().min(256) as i32);
-        }
         if sort >= 0 {
             let desc = view.get_desc();
             rows.sort_by(|a, b| {
@@ -713,19 +724,15 @@ impl Data {
                 if desc { ordering.reverse() } else { ordering }
             });
         }
-        self.visible = rows.iter().map(|r| r.key.to_string()).collect();
-        let visible: HashSet<_> = self.visible.iter().collect();
-        self.selected.retain(|id| visible.contains(id));
+        self.update_selection(&mut rows);
+        view.set_selectable_count(self.selectable.len() as i32);
         if page == 0 {
             self.update_commands(&view);
         }
         view.set_selected(self.selected.len() as i32);
         view.set_all_selected(
-            !self.selected.is_empty() && self.visible.len() == self.selected.len(),
+            !self.selected.is_empty() && self.selectable.len() == self.selected.len(),
         );
-        for r in &mut rows {
-            r.selected = self.selected.contains(r.key.as_str());
-        }
         if view.get_usage_page() {
             view.set_selected_in_use(
                 rows.iter().filter(|r| r.selected && r.tone == 1).count() as i32
@@ -864,6 +871,36 @@ mod tests {
     use super::*;
 
     #[test]
+    fn build_selection_follows_filtered_refs_and_excludes_disabled_rows() {
+        let mut data = Data::default();
+        let mut rows = [
+            row("builder/node/a", "Completed", false),
+            row("builder/node/b", "Running", false),
+            row("builder/node/c", "Error", false),
+        ];
+        rows[1].selection_disabled = true;
+        data.update_selection(&mut rows);
+        data.toggle_select("builder/node/a");
+        data.update_selection(&mut rows);
+        assert!(rows[0].selected && !rows[1].selected && !rows[2].selected);
+        data.toggle_select("");
+        data.update_selection(&mut rows);
+        assert_eq!(data.ids(""), ["builder/node/a", "builder/node/c"]);
+        assert!(!rows[1].selected);
+        rows.reverse();
+        data.update_selection(&mut rows);
+        assert_eq!(data.ids(""), ["builder/node/c", "builder/node/a"]);
+        data.update_selection(&mut rows[..2]);
+        assert_eq!(data.ids(""), ["builder/node/c"]);
+        data.toggle_select("");
+        assert!(data.selected.is_empty());
+        data.toggle_select("");
+        rows[0].selection_disabled = true;
+        data.update_selection(&mut rows);
+        assert!(data.selected.is_empty());
+    }
+
+    #[test]
     fn volume_usage_counts_volumes_and_selection_tracks_identity() {
         let mut free = Volume {
             name: "cache".into(),
@@ -883,7 +920,7 @@ mod tests {
             volume_usage(&data.volumes),
             ("1 of 2 volumes in use  ·  1 unused".into(), 0.5)
         );
-        data.visible = vec!["cache".into(), "db".into()];
+        data.selectable = vec!["cache".into(), "db".into()];
         data.toggle_select("");
         assert_eq!(data.ids(""), ["cache", "db"]);
         free.size = Some(200);
@@ -926,7 +963,7 @@ mod tests {
             ("100 B / 200 B in use  ·  2 images".into(), 0.5)
         );
         assert_eq!(image_usage(&[]).1, 0.);
-        data.visible = vec!["example:stable".into(), "example:latest".into()];
+        data.selectable = vec!["example:stable".into(), "example:latest".into()];
         data.toggle_select("");
         assert_eq!(data.ids(""), ["example:stable", "example:latest"]);
         data.replace_images(vec![release, image("new", "latest", 0)]);
