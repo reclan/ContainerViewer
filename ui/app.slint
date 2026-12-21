@@ -8,6 +8,7 @@ import { Button, Label, Glyph } from "controls.slint";
 import { Resources } from "table.slint";
 import { Inspector } from "inspector.slint";
 import { Modal } from "dialog.slint";
+import { ZoomPicker } from "zoom.slint";
 import { ContextPicker } from "contexts.slint";
 import { Logs } from "logs.slint";
 import { DiskUsage, DiskState } from "disk.slint";
@@ -20,13 +21,20 @@ export component AppWindow inherits Window {
     title: "ContainerViewer"; icon: @image-url("icon.svg");
     no-frame: true;
     resize-border-width: root.maximized || root.full-screen ? 0px : 5px;
-    preferred-width: 1400px; preferred-height: 875px; min-width: 850px; min-height: 620px;
+    preferred-width: 1400px; preferred-height: 875px;
+    // Keep the native minimum in monitor pixels. A fractional Slint minimum
+    // just above the actual pixel boundary can trigger an unwanted WM resize.
+    private property <length> pixel: 1phx;
+    pure function minimum-size(size: length) -> length {
+        return (round(size * 100 / View.zoom / root.pixel) - 0.01) * root.pixel;
+    }
+    min-width: minimum-size(850px); min-height: minimum-size(620px);
     default-font-family: "Inter"; default-font-size: 13px;
     background: Theme.bg;
-    private property <bool> narrow: root.width < 940px || View.compact;
+    private property <bool> narrow: root.width < 940px || root.height < 490px || View.compact;
     private property <length> side: root.narrow ? 58px : root.width < 980px ? 172px : 196px;
     private property <length> requested: 230px;
-    private property <length> inspector-height: View.detail == "" ? 0px : View.maximized ? workspace.height : min(requested, workspace.height - 146px);
+    private property <length> inspector-height: View.detail == "" ? 0px : View.maximized ? workspace.height : min(requested, workspace.height - 146px, workspace.height < 420px ? workspace.height * 0.55 : 460px);
     changed background => { Palette.color-scheme = Theme.dark ? ColorScheme.dark : ColorScheme.light; }
     callback copy(string);
     copy-buffer := TextInput { visible: false; read-only: true; }
@@ -117,6 +125,13 @@ export component AppWindow inherits Window {
             }
         }
         if View.dialog == "contexts": ContextPicker { anchor: status.context-x; }
-        if View.dialog != "" && View.dialog != "contexts": Modal { }
+        if View.zoom-feedback && View.notice == "" && View.dialog == "" && DiskState.stage == 0: Rectangle {
+            x: clamp(status.zoom-x - self.width, 8px, root.width - self.width - 8px);
+            y: root.height - self.height - 32px; width: 112px; height: 28px;
+            background: Theme.text; border-radius: 5px;
+            Label { text: "UI zoom  \{View.zoom}%"; font-size: 12px; color: Theme.panel; horizontal-alignment: center; }
+        }
+        if View.dialog == "zoom": ZoomPicker { anchor: status.zoom-x; }
+        if View.dialog != "" && View.dialog != "contexts" && View.dialog != "zoom": Modal { }
     }
 }
