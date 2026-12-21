@@ -309,21 +309,50 @@ pub fn images() -> Result<Vec<Image>> {
     snapshot().run(read_images)
 }
 
+// A tag can move while a stopped container still references the old image.
+// Compare the complete IDs from --no-trunc and inspect, never tags or short IDs.
+fn image_key(id: &str) -> &str {
+    id.strip_prefix("sha256:").unwrap_or(id)
+}
+
+fn image_usage(rows: &[Value]) -> Result<HashMap<&str, usize>> {
+    let mut usage = HashMap::<_, usize>::new();
+    for row in rows {
+        let count = row["Containers"]
+            .as_u64()
+            .and_then(|n| usize::try_from(n).ok())
+            .or_else(|| row.s("Containers").trim().parse().ok());
+        if let Some(count) = count {
+            // Every tag of an image reports the same total. Never add them up.
+            let total = usage.entry(image_key(row.s("ID"))).or_default();
+            *total = (*total).max(count);
+        }
+    }
+    // Some CLIs return N/A. Only fetch the inventory if no tag supplied a
+    // count for that ID, and keep the counts supplied for other images.
+    let mut missing: HashMap<_, _> = rows
+        .iter()
+        .map(|row| image_key(row.s("ID")))
+        .filter(|id| !id.is_empty() && !usage.contains_key(id))
+        .map(|id| (id, 0))
+        .collect();
+    if !missing.is_empty() {
+        for container in containers()? {
+            if let Some(count) = missing.get_mut(image_key(&container.image_id)) {
+                *count += 1;
+            }
+        }
+        usage.extend(missing);
+    }
+    Ok(usage)
+}
+
 fn read_images() -> Result<Vec<Image>> {
     let data = rows(
         &["image", "ls", "--digests", "--no-trunc", "--format", JSON],
         30,
     )?;
-    // Older Docker versions display N/A in the Containers column.
-    let mut usage = HashMap::new();
-    if data
-        .iter()
-        .any(|i| i.s("Containers").parse::<usize>().is_err())
-    {
-        for c in containers()? {
-            *usage.entry(c.image_id).or_insert(0) += 1;
-        }
-    }
+    let usage = image_usage(&data)?;
     Ok(data
         .iter()
         .map(|row| Image {
@@ -334,9 +363,9 @@ fn read_images() -> Result<Vec<Image>> {
             created: iso(row.s("CreatedAt")),
             size: bytes(row.s("Size")),
             containers: usage
-                .get(row.s("ID"))
+                .get(image_key(row.s("ID")))
                 .copied()
-                .unwrap_or_else(|| row.count("Containers")),
+                .unwrap_or_default(),
         })
         .collect())
 }

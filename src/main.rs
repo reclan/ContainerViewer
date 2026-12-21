@@ -358,7 +358,7 @@ fn refresh(ui: &AppWindow, state: &State, force: bool) {
                             {
                                 view.set_detail_id(resources::short(&i.id).into());
                             }
-                            data.images = v;
+                            data.replace_images(v);
                         }
                         PageData::Volumes(v) => {
                             view.set_volume_count(v.len().to_string().into());
