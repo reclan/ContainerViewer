@@ -63,10 +63,13 @@ export global View {
     in-out property <int> name-length;
     in-out property <int> selected;
     in-out property <bool> all-selected;
+    out property <bool> usage-page: page == 1 || page == 3;
+    out property <bool> selection-strip: page == 0 || usage-page;
     in-out property <int> selected-in-use;
+    in-out property <int> selected-unverified;
     in-out property <bool> deleting-selection;
-    in-out property <string> image-usage;
-    in-out property <float> image-usage-ratio;
+    in-out property <string> usage-summary;
+    in-out property <float> usage-summary-ratio;
     in-out property <string> summary;
     in-out property <string> detail;
     in-out property <string> detail-id;

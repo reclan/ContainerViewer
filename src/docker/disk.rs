@@ -54,6 +54,18 @@ pub fn volumes() -> Result<Vec<Volume>> {
     super::snapshot().run(read_volumes)
 }
 
+pub(super) fn volume_metadata(row: &Value) -> Volume {
+    Volume {
+        name: row.text("Name"),
+        driver: row.text("Driver"),
+        mountpoint: row.text("Mountpoint"),
+        created: iso(row.s("CreatedAt")),
+        scope: row.text("Scope"),
+        project: row["Labels"].text("com.docker.compose.project"),
+        ..Default::default()
+    }
+}
+
 fn read_volumes() -> Result<Vec<Volume>> {
     let inventory = run(&["volume", "ls", "--quiet"], 30)?;
     let names: Vec<_> = inventory.stdout.lines().filter(|s| !s.is_empty()).collect();
@@ -72,33 +84,35 @@ fn read_volumes() -> Result<Vec<Volume>> {
         .map(|v| (v.s("Name"), v))
         .collect();
     let volumes = inspect_many("volume", &names)?;
+    let reported_links = |volume: &Value| {
+        let row = usage.get(volume.s("Name"))?;
+        row["Links"]
+            .as_u64()
+            .and_then(|n| usize::try_from(n).ok())
+            .or_else(|| row.s("Links").trim().parse().ok())
+    };
     // df can truncate mount names. Use exact volume names from one batch of
     // container inspections, including stopped containers and repeat mounts.
-    let owners = if volumes.iter().any(|v| !usage.contains_key(v.s("Name"))) {
-        mount_owners(super::containers()?)
-    } else if usage.values().any(|v| v.count("Links") > 0) {
-        // If only the names are inaccessible we can still show df's link count.
-        mount_owners(super::containers().unwrap_or_default())
+    // An absent or invalid Links value requires a successful lookup, too.
+    let owners = if volumes.iter().all(|v| reported_links(v) == Some(0)) {
+        Some(HashMap::new())
     } else {
-        HashMap::new()
+        // If inspection is unavailable, keep known df counts and leave
+        // unreported usage unknown instead of treating it as zero.
+        super::containers().ok().map(mount_owners)
     };
     Ok(volumes
         .iter()
         .map(|row| {
             let summary = usage.get(row.s("Name"));
-            let mounts = owners.get(row.s("Name"));
+            let mounts = owners.as_ref().and_then(|map| map.get(row.s("Name")));
+            let inspected = owners.as_ref().map(|_| mounts.map_or(0, BTreeSet::len));
             Volume {
-                name: row.text("Name"),
-                driver: row.text("Driver"),
-                mountpoint: row.text("Mountpoint"),
-                created: iso(row.s("CreatedAt")),
                 size: summary
                     .map(|v| v.s("Size"))
                     .filter(|s| s.starts_with(|ch: char| ch.is_ascii_digit()))
                     .map(bytes),
-                links: summary
-                    .map_or(0, |v| v.count("Links"))
-                    .max(mounts.map_or(0, BTreeSet::len)),
+                links: reported_links(row).max(inspected),
                 mounted_by: mounts
                     .map(|names| {
                         names
@@ -108,8 +122,7 @@ fn read_volumes() -> Result<Vec<Volume>> {
                             .join(", ")
                     })
                     .unwrap_or_default(),
-                scope: row.text("Scope"),
-                project: row["Labels"].text("com.docker.compose.project"),
+                ..volume_metadata(row)
             }
         })
         .collect())

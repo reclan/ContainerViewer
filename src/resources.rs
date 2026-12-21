@@ -196,6 +196,27 @@ fn image_usage(images: &[Image]) -> (String, f32) {
         used as f32 / total.max(1) as f32,
     )
 }
+
+fn volume_usage(volumes: &[Volume]) -> (String, f32) {
+    let total = volumes.len();
+    let used = volumes
+        .iter()
+        .filter(|v| matches!(v.links, Some(1..)))
+        .count();
+    let unknown = volumes.iter().filter(|v| v.links.is_none()).count();
+    let unused = total - used - unknown;
+    let suffix = if unknown > 0 {
+        format!("  ·  {unknown} unknown")
+    } else {
+        String::new()
+    };
+    let unit = if total == 1 { "volume" } else { "volumes" };
+    (
+        format!("{used} of {total} {unit} in use  ·  {unused} unused{suffix}"),
+        used as f32 / total.max(1) as f32,
+    )
+}
+
 fn title(s: &str) -> String {
     let mut chars = s.chars();
     chars
@@ -288,6 +309,22 @@ pub fn page_config(view: &View<'_>) {
 }
 
 impl Data {
+    pub fn replace_volumes(&mut self, volumes: Vec<Volume>) {
+        if !self.selected.is_empty() {
+            let previous: HashMap<_, _> = self.volumes.iter().map(|v| (&v.name, v)).collect();
+            let current: HashMap<_, _> = volumes.iter().map(|v| (&v.name, v)).collect();
+            self.selected.retain(|name| {
+                previous
+                    .get(name)
+                    .zip(current.get(name))
+                    .is_some_and(|(old, new)| {
+                        old.same_volume(new) && old.batch_removable() == new.batch_removable()
+                    })
+            });
+        }
+        self.volumes = volumes;
+    }
+
     pub fn replace_images(&mut self, mut images: Vec<Image>) {
         // The same tag can appear on more than one digest row. Give each
         // command target one checkbox and never follow a tag to a new ID.
@@ -511,8 +548,8 @@ impl Data {
             }
         } else if page == 1 {
             let (label, ratio) = image_usage(&self.images);
-            view.set_image_usage(label.into());
-            view.set_image_usage_ratio(ratio);
+            view.set_usage_summary(label.into());
+            view.set_usage_summary_ratio(ratio);
             for i in &self.images {
                 let used = i.containers > 0;
                 let dangling = i.tag == "<none>" && i.repository == "<none>";
@@ -556,10 +593,17 @@ impl Data {
                 );
             }
         } else if page == 3 {
+            let (label, ratio) = volume_usage(&self.volumes);
+            view.set_usage_summary(label.into());
+            view.set_usage_summary_ratio(ratio);
             for v in &self.volumes {
-                let used = v.links > 0;
-                if (filter == 1 && !used)
-                    || (filter == 2 && used)
+                let (status, tone) = match v.links {
+                    None => ("Unknown", 2),
+                    Some(0) => ("Unused", 0),
+                    Some(_) => ("In use", 1),
+                };
+                if (filter == 1 && tone != 1)
+                    || (filter == 2 && tone != 0)
                     || !matches(&query, &[&v.name, &v.project, &v.driver, &v.mounted_by])
                 {
                     continue;
@@ -569,27 +613,42 @@ impl Data {
                         key: v.name.as_str().into(),
                         name: v.name.as_str().into(),
                         subtitle: v.project.as_str().into(),
-                        status: if used { "In use" } else { "Unused" }.into(),
-                        tone: if used { 1 } else { 0 },
+                        status: status.into(),
+                        tone,
+                        hint: match v.links {
+                            None => "Could not verify volume usage. Deletion disabled.".into(),
+                            Some(0) if v.created.is_empty() => {
+                                "Unused. Creation date unavailable, so bulk deletion is disabled."
+                                    .into()
+                            }
+                            Some(0) => "No containers use this volume".into(),
+                            _ if !v.mounted_by.is_empty() => {
+                                format!("Mounted by {}", v.mounted_by).into()
+                            }
+                            Some(1) => "In use by 1 container".into(),
+                            Some(n) => format!("In use by {n} containers").into(),
+                        },
                         info: v.driver.as_str().into(),
                         extra: v
                             .size
                             .map(compact_size)
                             .unwrap_or_else(|| "—".into())
                             .into(),
-                        value: if v.mounted_by.is_empty() {
-                            if used {
-                                format!("{} linked", v.links).into()
-                            } else {
-                                "— (unused)".into()
-                            }
-                        } else {
-                            v.mounted_by.as_str().into()
+                        value: match v.links {
+                            None => "Unknown".into(),
+                            Some(0) => "— (unused)".into(),
+                            Some(n) if v.mounted_by.is_empty() => format!("{n} linked").into(),
+                            _ => v.mounted_by.as_str().into(),
                         },
                         last: calendar_date(&v.created).into(),
                         ..Default::default()
                     },
-                    numeric(sort, v.size.unwrap_or_default(), v.links, &v.created),
+                    numeric(
+                        sort,
+                        v.size.unwrap_or_default(),
+                        v.links.unwrap_or_default(),
+                        &v.created,
+                    ),
                 );
             }
         } else if page == 4 {
@@ -636,18 +695,10 @@ impl Data {
                 );
             }
         }
-        // Size compact tables to their longest primary field before filtering.
-        let longest = match page {
-            1 => self
-                .images
-                .iter()
-                .map(|i| i.repository.chars().count())
-                .max(),
-            3 => self.volumes.iter().map(|v| v.name.chars().count()).max(),
-            4 => self.builds.iter().map(|b| b.name.chars().count()).max(),
-            _ => None,
-        };
-        view.set_name_length(longest.unwrap_or_default().min(256) as i32);
+        if page == 4 {
+            let longest = self.builds.iter().map(|b| b.name.chars().count()).max();
+            view.set_name_length(longest.unwrap_or_default().min(256) as i32);
+        }
         if sort >= 0 {
             let desc = view.get_desc();
             rows.sort_by(|a, b| {
@@ -675,10 +726,23 @@ impl Data {
         for r in &mut rows {
             r.selected = self.selected.contains(r.key.as_str());
         }
-        if page == 1 {
+        if view.get_usage_page() {
             view.set_selected_in_use(
                 rows.iter().filter(|r| r.selected && r.tone == 1).count() as i32
             );
+            let unverified = if page == 3 {
+                self.volumes
+                    .iter()
+                    .filter(|v| {
+                        self.selected.contains(&v.name)
+                            && !matches!(v.links, Some(1..))
+                            && !v.batch_removable()
+                    })
+                    .count()
+            } else {
+                0
+            };
+            view.set_selected_unverified(unverified as i32);
         }
         if page == 0 && view.get_grouped() {
             rows = self.group_containers(rows, sort, view.get_desc());
@@ -798,6 +862,45 @@ fn numeric(sort: i32, size: u64, count: usize, t: &str) -> f64 {
 #[cfg(test)]
 mod tests {
     use super::*;
+
+    #[test]
+    fn volume_usage_counts_volumes_and_selection_tracks_identity() {
+        let mut free = Volume {
+            name: "cache".into(),
+            links: Some(0),
+            created: "original".into(),
+            ..Default::default()
+        };
+        let busy = Volume {
+            name: "db".into(),
+            links: Some(2),
+            ..Default::default()
+        };
+        let mut data = Data::default();
+        assert_eq!(volume_usage(&[]).1, 0.);
+        data.replace_volumes(vec![free.clone(), busy]);
+        assert_eq!(
+            volume_usage(&data.volumes),
+            ("1 of 2 volumes in use  ·  1 unused".into(), 0.5)
+        );
+        data.visible = vec!["cache".into(), "db".into()];
+        data.toggle_select("");
+        assert_eq!(data.ids(""), ["cache", "db"]);
+        free.size = Some(200);
+        data.replace_volumes(vec![free.clone()]);
+        assert_eq!(data.ids(""), ["cache"]);
+        free.links = Some(1);
+        data.replace_volumes(vec![free.clone()]);
+        assert!(data.selected.is_empty());
+        data.selected.insert("cache".into());
+        free.links = Some(0);
+        data.replace_volumes(vec![free.clone()]);
+        assert!(data.selected.is_empty());
+        data.selected.insert("cache".into());
+        free.created = "replacement".into();
+        data.replace_volumes(vec![free]);
+        assert!(data.selected.is_empty());
+    }
 
     #[test]
     fn image_usage_counts_ids_once_and_selection_tracks_each_reference() {

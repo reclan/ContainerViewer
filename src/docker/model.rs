@@ -153,10 +153,27 @@ pub struct Volume {
     pub mountpoint: String,
     pub created: String,
     pub size: Option<u64>,
-    pub links: usize,
+    pub links: Option<usize>,
     pub mounted_by: String,
     pub scope: String,
     pub project: String,
+}
+
+impl Volume {
+    pub fn batch_removable(&self) -> bool {
+        self.links == Some(0) && !self.created.is_empty()
+    }
+
+    // Docker addresses volumes by reusable names. Size and attachments can
+    // change normally, but a different creation time or driver means a new volume.
+    pub fn same_volume(&self, other: &Self) -> bool {
+        self.name == other.name
+            && self.created == other.created
+            && self.driver == other.driver
+            && self.mountpoint == other.mountpoint
+            && self.scope == other.scope
+            && self.project == other.project
+    }
 }
 
 #[derive(Debug, Clone, Default, PartialEq)]
