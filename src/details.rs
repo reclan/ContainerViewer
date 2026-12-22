@@ -1,12 +1,13 @@
 //! Per-resource tabs. Keep Docker I/O off the Slint event loop.
-use crate::{AppWindow, Item, View, docker};
+use crate::{AppWindow, EnvironmentEntry, Item, View, docker};
 use anyhow::{Context, Result, bail, ensure};
 use chrono::{DateTime, Local};
 use serde_json::Value;
-use slint::{ComponentHandle, ModelRc, VecModel};
+use slint::{ComponentHandle, Model, ModelRc, VecModel};
 use std::{
     fmt::Write,
     process::Stdio,
+    rc::Rc,
     sync::atomic::{AtomicU64, Ordering},
     thread,
 };
@@ -17,7 +18,10 @@ static REVISION: AtomicU64 = AtomicU64::new(0);
 enum Content {
     Text(String),
     Directory(String, Vec<docker::FileEntry>),
-    Inspection(Vec<(&'static str, String)>, String),
+    Inspection {
+        fields: Vec<(&'static str, String)>,
+        snapshot: Value,
+    },
 }
 
 fn load(ui: &AppWindow, task: impl FnOnce(i32, &str, &str) -> Result<Content> + Send + 'static) {
@@ -44,8 +48,8 @@ fn load(ui: &AppWindow, task: impl FnOnce(i32, &str, &str) -> Result<Content> + 
             }
             match result {
                 Ok(Content::Text(body)) => view.set_body(body.into()),
-                Ok(Content::Inspection(rows, raw)) => {
-                    let items: Vec<_> = rows
+                Ok(Content::Inspection { fields, snapshot }) => {
+                    let items: Vec<_> = fields
                         .into_iter()
                         .map(|(name, value)| Item {
                             name: name.into(),
@@ -58,7 +62,12 @@ fn load(ui: &AppWindow, task: impl FnOnce(i32, &str, &str) -> Result<Content> + 
                         })
                         .collect();
                     view.set_inspection(ModelRc::new(VecModel::from(items)));
-                    view.set_body(raw.into());
+                    let environment = Rc::new(Environment::new(snapshot));
+                    view.set_environment(environment.rows.clone());
+                    let fields = environment.clone();
+                    view.on_toggle_environment(move |index| fields.toggle(index));
+                    view.on_inspection_json(move || environment.raw_json().into());
+                    view.set_body(Default::default());
                 }
                 Ok(Content::Directory(folder, entries)) => {
                     let prefix = folder.trim_end_matches('/');
@@ -86,6 +95,66 @@ fn load(ui: &AppWindow, task: impl FnOnce(i32, &str, &str) -> Result<Content> + 
     });
 }
 
+// Keep the original values out of the field model. Use row indices because
+// two entries in Config.Env can have the same name.
+struct Environment {
+    rows: ModelRc<EnvironmentEntry>,
+    snapshot: Value,
+}
+
+impl Environment {
+    fn new(snapshot: Value) -> Self {
+        let rows = container_environment(&snapshot)
+            .map(|(name, _)| EnvironmentEntry {
+                name: name.into(),
+                ..Default::default()
+            })
+            .collect::<Vec<_>>();
+        Self {
+            rows: ModelRc::new(VecModel::from(rows)),
+            snapshot,
+        }
+    }
+
+    fn toggle(&self, index: i32) {
+        let Ok(i) = usize::try_from(index) else {
+            return;
+        };
+        let Some(mut row) = self.rows.row_data(i) else {
+            return;
+        };
+        row.revealed = !row.revealed;
+        row.value = if row.revealed {
+            let Some((_, value)) = container_environment(&self.snapshot).nth(i) else {
+                return;
+            };
+            value.into()
+        } else {
+            Default::default()
+        };
+        self.rows.set_row_data(i, row);
+    }
+
+    fn raw_json(&self) -> String {
+        for (i, mut row) in self.rows.iter().enumerate() {
+            if row.revealed {
+                row.revealed = false;
+                row.value = Default::default();
+                self.rows.set_row_data(i, row);
+            }
+        }
+        serde_json::to_string_pretty(&self.snapshot).unwrap_or_else(|err| err.to_string())
+    }
+}
+
+pub fn clear_inspection(view: &View<'_>) {
+    view.set_inspection(Default::default());
+    view.set_environment(Default::default());
+    // Release both callbacks' references to this container's snapshot.
+    view.on_toggle_environment(|_| {});
+    view.on_inspection_json(Default::default);
+}
+
 const EXEC: &str = "Choose a shell installed in this container to open it in a desktop terminal.\n\
     The session runs as the container’s configured user. Type exit to close it.";
 
@@ -94,16 +163,16 @@ pub fn open(ui: &AppWindow, tab: &str) {
     let view = ui.global::<View>();
     view.set_tab(tab.into());
     view.set_files(Default::default());
-    view.set_inspection(Default::default());
+    clear_inspection(&view);
     view.set_body(Default::default());
     match (view.get_page(), tab) {
         (0, "Logs" | "Stats") => {}
         (0, "Inspect") => load(ui, |_, key, _| {
             let value = docker::inspect("container", key)?;
-            Ok(Content::Inspection(
-                container_inspection(&value),
-                serde_json::to_string_pretty(&value)?,
-            ))
+            Ok(Content::Inspection {
+                fields: container_inspection(&value),
+                snapshot: value,
+            })
         }),
         (0, "Exec") => view.set_body(EXEC.into()),
         (0, "Files") => browse(ui, "/", true),
@@ -304,6 +373,15 @@ fn keys(v: &Value) -> String {
         .join(", ")
 }
 
+fn container_environment(c: &Value) -> impl Iterator<Item = (&str, &str)> {
+    c["Config"]["Env"]
+        .as_array()
+        .into_iter()
+        .flatten()
+        .filter_map(Value::as_str)
+        .filter_map(|entry| entry.split_once('='))
+}
+
 fn container_inspection(c: &Value) -> Vec<(&'static str, String)> {
     let config = &c["Config"];
     let networks = c["NetworkSettings"]["Networks"]
@@ -339,11 +417,6 @@ fn container_inspection(c: &Value) -> Vec<(&'static str, String)> {
     } else {
         shell_words::join(args(&config["Entrypoint"]).chain(args(&config["Cmd"])))
     };
-    // Keep values in raw JSON, where users can choose to reveal secrets.
-    let environment = args(&config["Env"])
-        .filter_map(|entry| entry.split_once('=').map(|(name, _)| name))
-        .collect::<Vec<_>>()
-        .join("  ·  ");
     vec![
         ("Container ID", text(&c["Id"])),
         ("Image", text(&config["Image"])),
@@ -356,7 +429,6 @@ fn container_inspection(c: &Value) -> Vec<(&'static str, String)> {
             },
         ),
         ("Command", command),
-        ("Environment keys", environment),
     ]
 }
 
@@ -641,8 +713,63 @@ mod tests {
             shell_words::split(&rows[3].1).unwrap(),
             ["app", "--file", "a b"]
         );
-        assert_eq!(rows[4].1, "TOKEN  ·  PORT");
-        assert_eq!(data["Config"]["Env"][0], "TOKEN=secret");
+        assert_eq!(rows.len(), 4);
+        assert!(rows.iter().all(|(_, value)| !value.contains("secret")));
+        let env = Environment::new(data);
+        assert_eq!(env.rows.row_count(), 2);
+        let first = env.rows.row_data(0).unwrap();
+        assert_eq!(first.name, "TOKEN");
+        assert!(!first.revealed && first.value.is_empty());
+        env.toggle(0);
+        assert_eq!(env.rows.row_data(0).unwrap().value, "secret");
+        assert!(env.rows.row_data(1).unwrap().value.is_empty());
+        env.toggle(1);
+        env.toggle(0);
+        assert_eq!(env.rows.row_data(0).unwrap(), first);
+        assert_eq!(env.rows.row_data(1).unwrap().value, "80");
+        assert!(env.raw_json().contains("TOKEN=secret"));
+        assert!(
+            env.rows
+                .iter()
+                .all(|row| !row.revealed && row.value.is_empty())
+        );
+    }
+
+    #[test]
+    fn environment_preserves_order_duplicates_and_exact_values() {
+        let data = json!({"Config":{"Env":[
+            "KEY=one==two", "EMPTY=", "KEY=  три\n四  ", null, "malformed"
+        ]}});
+        let env = Environment::new(data);
+        assert_eq!(env.rows.row_count(), 3);
+        env.toggle(-1);
+        env.toggle(3);
+        for (i, name, value) in [
+            (0, "KEY", "one==two"),
+            (1, "EMPTY", ""),
+            (2, "KEY", "  три\n四  "),
+        ] {
+            env.toggle(i);
+            let row = env.rows.row_data(i as usize).unwrap();
+            assert_eq!(row.name, name);
+            assert!(row.revealed);
+            assert_eq!(row.value, value);
+        }
+        env.toggle(2);
+        assert!(env.rows.row_data(2).unwrap().value.is_empty());
+        assert_eq!(env.rows.row_data(0).unwrap().value, "one==two");
+        assert!(env.raw_json().contains("KEY=one==two"));
+        assert!(
+            env.rows
+                .iter()
+                .all(|row| !row.revealed && row.value.is_empty())
+        );
+        assert!(container_environment(&json!({})).next().is_none());
+        assert!(
+            container_environment(&json!({"Config":{"Env":null}}))
+                .next()
+                .is_none()
+        );
     }
 
     #[test]

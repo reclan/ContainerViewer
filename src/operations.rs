@@ -16,7 +16,7 @@ pub fn close_detail(ui: &AppWindow) {
     v.set_tab("".into());
     v.set_body("".into());
     v.set_files(Default::default());
-    v.set_inspection(Default::default());
+    details::clear_inspection(&v);
     v.set_maximized(false);
     if v.get_selected() == 0 {
         v.set_can_start(false);
