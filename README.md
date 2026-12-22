@@ -130,7 +130,7 @@ SLINT_BACKEND=winit-femtovg ./target/release/container-viewer
 Для NVIDIA DGX Spark используйте пакет с суффиксом `_arm64.deb`. В каталоге с загруженным файлом выполните
 
 ```sh
-sudo apt install ./container-viewer_0.1.6_arm64.deb
+sudo apt install ./container-viewer_0.1.7_arm64.deb
 ```
 
 Откройте **ContainerViewer** в меню приложений в графической сессии Spark или выполните `container-viewer` от своего пользователя. Пакет содержит клиент, значок, ярлык и документацию. Rust на целевом компьютере не требуется. Клиент использует установленный Docker CLI и доступные пользователю контексты. Проверить подключение можно командой `docker version`. Для удаления выполните `sudo apt remove container-viewer`.
