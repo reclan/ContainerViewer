@@ -10,11 +10,11 @@ import { Inspector } from "inspector.slint";
 import { Modal } from "dialog.slint";
 import { ZoomPicker } from "zoom.slint";
 import { ContextPicker } from "contexts.slint";
-import { Logs } from "logs.slint";
+import { Logs, LogState } from "logs.slint";
 import { DiskUsage, DiskState } from "disk.slint";
 export { Theme }
 export { View, Item, Metric, ContextItem, PortLabel } from "state.slint";
-export { LogState, LogEntry, LogSource } from "logs.slint";
+export { LogState, LogEntry, LogSource, LogHit, LogRange, LogRun } from "logs.slint";
 export { DiskState, DiskBucket, DiskEntry } from "disk.slint";
 
 export component AppWindow inherits Window {
@@ -56,6 +56,16 @@ export component AppWindow inherits Window {
         }
         capture-key-pressed(e) => {
             if View.dialog != "" || DiskState.stage != 0 { return reject; }
+            if View.page == 2 || (View.page == 0 && View.tab == "Logs" && View.detail != "") {
+                if e.modifiers.control && e.text == "f" {
+                    LogState.open-find();
+                    return accept;
+                }
+                if LogState.finding {
+                    if e.text == Key.Escape { LogState.close-find(); shortcuts.focus(); return accept; }
+                    if e.text == Key.F3 { LogState.step(e.modifiers.shift ? -1 : 1); return accept; }
+                }
+            }
             if e.modifiers.control && e.text == "k" { View.list-contexts(); return accept; }
             if e.text == Key.F5 || (e.modifiers.control && e.text == "r") { View.refresh(); return accept; }
             if e.modifiers.control && e.text == "t" { Theme.dark = !Theme.dark; View.persist(); return accept; }
