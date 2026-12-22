@@ -34,7 +34,7 @@ pub fn tab(ui: &AppWindow, state: &State, tab: &str) {
             &state.borrow().containers,
             view.get_detail_key().as_str(),
         );
-    } else {
+    } else if tab != "Logs" {
         logs::deactivate(ui);
         if tab == "Stats" {
             crate::stats::select(ui);

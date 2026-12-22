@@ -27,6 +27,7 @@ export global LogState {
     in-out property <string> error;
     in-out property <string> notice;
     in-out property <bool> active;
+    in-out property <bool> build;
     in-out property <bool> tools;
     in-out property <bool> global-tools;
     out property <bool> filtered: query != "" || stream-index > 0 || time-index > 0
@@ -354,14 +355,14 @@ component LogRow inherits Rectangle {
     background: active ? #22252b : transparent;
     in property <LogEntry> entry;
     in property <length> available;
-    private property <length> stamp-width: LogState.timestamps ? 94px : 0px;
+    private property <length> stamp-width: !LogState.build && LogState.timestamps ? 94px : 0px;
     private property <length> name-width: LogState.only-id == "" ? min(140px, available * 0.21) : 0px;
-    private property <length> prefix: 12px + stamp-width + 48px + name-width;
+    private property <length> prefix: LogState.build ? 12px : 12px + stamp-width + 48px + name-width;
     private property <string> level: span.raw ? "" : entry.level;
     x: 0px;
     width: LogState.wrap ? available : max(available, prefix + 12px + detail.preferred-width);
     height: max(17.25px, detail.preferred-height + 1px);
-    if LogState.timestamps: Text {
+    if !LogState.build && LogState.timestamps: Text {
         x: 12px; y: 0px;
         width: root.stamp-width;
         text: root.entry.stamp;
@@ -369,7 +370,7 @@ component LogRow inherits Rectangle {
         color: #6b7280;
         font-family: Theme.mono; font-size: 11.5px;
     }
-    Text {
+    if !LogState.build: Text {
         x: 12px + root.stamp-width; y: 0px; width: 48px;
         text: root.level != "" ? root.level : root.entry.stream;
         Tooltip { text: @markdown("\{root.entry.stream}"); }
@@ -446,7 +447,7 @@ export component Logs inherits Rectangle {
     private property <bool> wide: self.width >= (View.page == 2 ? 910px : 745px);
     private property <bool> narrow: self.width < 780px && View.page == 2;
     private property <bool> stacked: self.width < 650px;
-    private property <bool> toolbar: View.page == 2 ? LogState.global-tools : LogState.tools;
+    private property <bool> toolbar: View.page == 2 ? LogState.global-tools : !LogState.build && LogState.tools;
     private property <int> focus-serial: View.focus-serial;
     changed focus-serial => { if View.page == 2 { LogState.global-tools = true; } }
     private property <string> status: LogState.paused ? "Paused" : View.interval == 0 ? "Manual" : !root.playing ? "Paused"
@@ -463,7 +464,7 @@ export component Logs inherits Rectangle {
     function align-feed() {
         if LogState.hits.length > 0 {
             list.ensure-row-visible(LogState.hits[LogState.hit].row, instant);
-        } else if LogState.tracking && !LogState.scanning { root.end(); }
+        } else if !LogState.build && LogState.tracking && !LogState.scanning { root.end(); }
     }
     function end() {
         LogState.tracking = true;
@@ -594,7 +595,7 @@ export component Logs inherits Rectangle {
                 font-family: Theme.mono; font-size: 11.5px;
             }
             list := ListView {
-                private property <length> gutter: 72px + (LogState.timestamps ? 94px : 0px)
+                private property <length> gutter: LogState.build ? 24px : 72px + (LogState.timestamps ? 94px : 0px)
                     + (LogState.only-id == "" ? min(140px, self.visible-width * 0.21) : 0px);
                 content-width: LogState.wrap ? self.visible-width : max(self.visible-width, gutter + measure.preferred-width);
                 changed content-width => {
@@ -607,7 +608,7 @@ export component Logs inherits Rectangle {
                 scrolled => {
                     if self.content-height + self.content-y <= self.visible-height + 10px {
                         LogState.tracking = true;
-                    } else if LogState.tracking {
+                    } else if !LogState.build && LogState.tracking {
                         LogState.tracking = false;
                         LogState.interrupt();
                     }
@@ -669,12 +670,12 @@ export component Logs inherits Rectangle {
                     clicked => { options.show(); }
                     options := PopupWindow {
                         x: -188px; y: rail.flat ? -70px : 0px;
-                        width: 182px; height: 68px;
+                        width: 182px; height: LogState.build ? 40px : 68px;
                         close-policy: close-on-click-outside;
                         ToolSurface {
                             VerticalLayout {
                                 padding: 6px;
-                                DisplayOption {
+                                if !LogState.build: DisplayOption {
                                     label: "Show timestamps";
                                     checked: LogState.timestamps;
                                     clicked => { LogState.timestamps = !LogState.timestamps; root.align-feed(); }
@@ -691,7 +692,7 @@ export component Logs inherits Rectangle {
                 ToolButton {
                     x: rail.flat ? 58px : 2px; y: rail.flat ? 2px : 58px;
                     icon: @image-url("icons/copy.svg");
-                    tip: self.success ? "Copied to clipboard" : "Copy filtered logs";
+                    tip: self.success ? "Copied to clipboard" : LogState.build ? "Copy build logs" : "Copy filtered logs";
                     success: LogState.notice == "Copied to clipboard";
                     enabled: root.has-lines;
                     clicked => {
@@ -718,7 +719,10 @@ export component Logs inherits Rectangle {
                 y: list.y; height: list.height; x: 0px; width: list.width;
                 horizontal-alignment: center; vertical-alignment: center;
                 font-size: 12px; color: #b6c6dc;
-                text: LogState.sources.length == 0 ? "No containers available"
+                text: LogState.build ? (LogState.loading ? "Loading logs…"
+                        : LogState.error != "" ? "Could not read build logs"
+                        : LogState.cleared ? "Terminal cleared" : "No build output recorded.")
+                    : LogState.sources.length == 0 ? "No containers available"
                     : LogState.selection-count == 0 ? "Select a container to see its logs"
                     : LogState.loading ? "Loading logs…"
                     : LogState.error != "" ? "Could not read logs"

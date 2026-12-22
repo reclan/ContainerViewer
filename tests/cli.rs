@@ -576,6 +576,8 @@ fn buildx_history_commands() {
         invocation(&[
             "buildx", "history", "inspect", "--format", "json", "--", "abc123",
         ]);
+        assert!(docker::build_logs_cancellable(reference, || true).is_err());
+        assert!(!std::path::Path::new("argv").exists());
         assert_eq!(docker::build_logs(reference).unwrap(), "finished\n");
         invocation(&[
             "buildx",

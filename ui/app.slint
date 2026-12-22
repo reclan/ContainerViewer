@@ -42,7 +42,9 @@ export component AppWindow inherits Window {
     // Reclaim keyboard focus when the focused editor is removed from the scene.
     private property <string> scope-id: "\{View.page}/\{View.dialog}/\{View.tab}/\{View.maximized ? 1 : 0}/\{DiskState.stage}";
     changed scope-id => {
-        if View.dialog == "" && DiskState.stage == 0 { shortcuts.focus(); }
+        if View.dialog == "" && DiskState.stage == 0 {
+            if LogState.finding { LogState.open-find(); } else { shortcuts.focus(); }
+        }
     }
     forward-focus: shortcuts;
     shortcuts := FocusScope {
@@ -56,7 +58,7 @@ export component AppWindow inherits Window {
         }
         capture-key-pressed(e) => {
             if View.dialog != "" || DiskState.stage != 0 { return reject; }
-            if View.page == 2 || (View.page == 0 && View.tab == "Logs" && View.detail != "") {
+            if View.page == 2 || (View.tab == "Logs" && View.detail != "") {
                 if e.modifiers.control && e.text == "f" {
                     LogState.open-find();
                     return accept;

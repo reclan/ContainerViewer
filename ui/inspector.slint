@@ -273,7 +273,7 @@ export component Inspector inherits Rectangle {
         }
         Rectangle {
             vertical-stretch: 1; min-height: 0px; clip: true;
-            if View.tab == "Logs" && View.page == 0: Logs { }
+            if View.tab == "Logs": Logs { }
             if View.tab == "Files" && View.body == "": Files { }
             if root.inspecting && !root.raw: Inspection { }
             if View.tab == "Exec": ExecPane { }
