@@ -1,9 +1,12 @@
 //! Aggregated Docker logs. All CLI and file operations run off the window thread.
+mod search;
+
 use crate::{AppWindow, LogEntry, LogSource, LogState, docker};
-use chrono::{DateTime, Local};
+use chrono::{DateTime, FixedOffset, Local};
 use regex::Regex;
-use slint::{ComponentHandle, Model, VecModel};
+use slint::{ComponentHandle, Model, SharedString, VecModel};
 use std::cell::RefCell;
+use std::collections::{HashMap, HashSet};
 use std::fmt::Write as _;
 use std::io::{self, Write as _};
 use std::path::Path;
@@ -22,14 +25,79 @@ struct Queue {
     pending: Option<Box<dyn FnOnce() + Send>>,
 }
 
+// Clearing affects the local snapshot only. Keep one cursor per source, never
+// the discarded messages. A remote engine's clock may differ from our own.
+#[derive(Clone, Copy, Default)]
+struct ClearPoint {
+    latest: Option<DateTime<FixedOffset>>,
+    at_latest: usize,
+    undated: usize,
+}
+
+impl ClearPoint {
+    fn include(&mut self, stamp: Option<DateTime<FixedOffset>>) {
+        if stamp.is_none() {
+            self.undated += 1;
+        } else if stamp > self.latest {
+            self.latest = stamp;
+            self.at_latest = 1;
+        } else if stamp == self.latest {
+            self.at_latest += 1;
+        }
+    }
+
+    // Each poll consumes a copy, so repeated reads of the same tail stay
+    // empty while additional records at the same timestamp remain visible.
+    fn hides(&mut self, stamp: Option<DateTime<FixedOffset>>) -> bool {
+        let count = match stamp {
+            None => &mut self.undated,
+            _ if stamp == self.latest => &mut self.at_latest,
+            _ => return stamp < self.latest,
+        };
+        let hide = *count > 0;
+        *count = count.saturating_sub(1);
+        hide
+    }
+}
+
 #[derive(Default)]
 struct Requests {
+    cleared: RefCell<HashMap<SharedString, ClearPoint>>,
     revision: Arc<AtomicUsize>,
     queue: Arc<Mutex<Queue>>,
     worker: RefCell<Option<thread::JoinHandle<()>>>,
 }
 
 impl Requests {
+    fn hide_history(
+        &self,
+        sources: impl Iterator<Item = LogSource>,
+        records: impl Iterator<Item = LogEntry>,
+    ) {
+        // Rows carry display names. Resolve them against the inventory that
+        // produced this snapshot, before applying any queued renames.
+        let ids: HashMap<_, _> = sources.map(|s| (s.name, s.id)).collect();
+        let mut points = self.cleared.borrow_mut();
+        for row in records {
+            if let Some(id) = ids.get(&row.source) {
+                points
+                    .entry(id.clone())
+                    .or_default()
+                    .include(DateTime::parse_from_rfc3339(&row.timestamp).ok());
+            }
+        }
+    }
+
+    fn retain_history_points(&self, sources: &[LogSource]) -> bool {
+        let mut points = self.cleared.borrow_mut();
+        if !points.is_empty() {
+            // Deselected sources can be shown again. Only prune vanished IDs.
+            let ids: HashSet<_> = sources.iter().map(|s| s.id.as_str()).collect();
+            points.retain(|id, _| ids.contains(id.as_str()));
+        }
+        !points.is_empty()
+    }
+
     fn interrupt(&self) {
         self.revision.fetch_add(1, Ordering::Relaxed);
         self.queue.lock().unwrap().pending = None;
@@ -114,6 +182,7 @@ fn save_log(path: &Path, text: &str) -> io::Result<()> {
 }
 
 pub fn init(ui: &AppWindow) {
+    search::init(ui);
     let logs = ui.global::<LogState>();
     let weak = ui.as_weak();
     let requests = Rc::new(Requests::default());
@@ -122,6 +191,18 @@ pub fn init(ui: &AppWindow) {
         cancel.interrupt();
         if let Some(ui) = weak.upgrade() {
             ui.global::<LogState>().set_loading(false);
+        }
+    });
+    let weak = ui.as_weak();
+    let terminal = requests.clone();
+    logs.on_clear_terminal(move || {
+        if let Some(ui) = weak.upgrade() {
+            let logs = ui.global::<LogState>();
+            // Include records hidden by the current stream or text filter too.
+            terminal.hide_history(logs.get_sources().iter(), logs.get_records().iter());
+            logs.set_cleared(true);
+            clear(&logs);
+            logs.set_notice(Default::default());
         }
     });
     let weak = ui.as_weak();
@@ -137,7 +218,7 @@ pub fn init(ui: &AppWindow) {
         if logs.get_paused() {
             return;
         }
-        let mut items: Vec<_> = logs.get_sources().iter().collect();
+        let mut items: Vec<_> = logs.get_next_sources().iter().collect();
         let all = items.iter().all(|c| c.selected);
         for source in &mut items {
             if id.is_empty() {
@@ -146,8 +227,9 @@ pub fn init(ui: &AppWindow) {
                 source.selected = !source.selected;
             }
         }
-        set_sources(&logs, items);
-        logs.invoke_fetch(true);
+        logs.set_next_sources(Rc::new(VecModel::from(items)).into());
+        logs.set_tracking(true);
+        logs.invoke_fetch(false);
     });
     let weak = ui.as_weak();
     logs.on_filter(move || {
@@ -203,6 +285,7 @@ pub fn refresh(ui: &AppWindow, containers: &[docker::Container], only_id: &str) 
     let logs = ui.global::<LogState>();
     let changed = !logs.get_active() || logs.get_only_id() != only_id;
     if changed {
+        logs.invoke_close_find();
         logs.set_active(true);
         logs.set_only_id(only_id.into());
         logs.set_query(Default::default());
@@ -236,6 +319,7 @@ pub fn refresh(ui: &AppWindow, containers: &[docker::Container], only_id: &str) 
 pub fn deactivate(ui: &AppWindow) {
     let logs = ui.global::<LogState>();
     if logs.get_active() {
+        logs.invoke_close_find();
         logs.set_active(false);
         logs.set_global_tools(false);
         logs.invoke_fetch(true);
@@ -243,9 +327,13 @@ pub fn deactivate(ui: &AppWindow) {
 }
 
 fn clear(logs: &LogState<'_>) {
+    logs.invoke_interrupt();
     logs.set_loading(false);
     logs.set_tracking(true);
     logs.set_rows(Default::default());
+    if !logs.get_find_query().is_empty() {
+        logs.invoke_scan(-1, 0);
+    }
     logs.set_longest(Default::default());
     logs.set_records(Default::default());
     logs.set_error(Default::default());
@@ -266,21 +354,26 @@ fn set_sources(logs: &LogState<'_>, sources: Vec<LogSource>) {
 
 fn fetch(ui: &AppWindow, reset: bool, requests: &Requests) {
     let logs = ui.global::<LogState>();
+    if reset || !logs.get_active() {
+        requests.cleared.borrow_mut().clear();
+        logs.set_cleared(false);
+    }
     if !logs.get_active() {
-        logs.invoke_interrupt();
         clear(&logs);
         return;
     }
-    if logs.get_paused() || (!reset && !logs.get_tracking()) {
+    if !reset && (logs.get_paused() || !logs.get_tracking()) {
         return;
     }
     let sources_changed = logs.get_next_sources().iter().ne(logs.get_sources().iter());
     if sources_changed {
-        set_sources(&logs, logs.get_next_sources().iter().collect());
+        let sources = logs.get_next_sources().iter().collect::<Vec<_>>();
+        logs.set_cleared(requests.retain_history_points(&sources));
+        set_sources(&logs, sources);
     }
     if reset || sources_changed {
         // Stop scheduling work for the previous filter or detail pane and ignore late results.
-        logs.invoke_interrupt();
+        logs.set_paused(false);
         clear(&logs);
     }
     if logs.get_loading() || logs.get_selection_count() == 0 {
@@ -292,7 +385,15 @@ fn fetch(ui: &AppWindow, reset: bool, requests: &Requests) {
         .get_sources()
         .iter()
         .filter(|s| s.selected)
-        .map(|s| (s.id.to_string(), s.name.to_string()))
+        .map(|s| {
+            let point = requests
+                .cleared
+                .borrow()
+                .get(&s.id)
+                .copied()
+                .unwrap_or_default();
+            (s.id.to_string(), s.name.to_string(), point)
+        })
         .collect();
     let tail = [50, 200, 500, 1000][logs.get_tail_index() as usize];
     let since = ["", "10m", "1h", "6h", "24h"][logs.get_time_index() as usize];
@@ -311,21 +412,26 @@ fn fetch(ui: &AppWindow, reset: bool, requests: &Requests) {
             thread::scope(|scope| {
                 let workers: Vec<_> = batch
                     .iter()
-                    .map(|(id, _)| {
+                    .map(|(id, _, _)| {
                         scope.spawn(|| {
                             session.run(|| docker::logs_cancellable(id, tail, since, cancelled))
                         })
                     })
                     .collect();
-                for ((_, name), worker) in batch.iter().zip(workers) {
+                for ((_, name, point), worker) in batch.iter().zip(workers) {
                     let result = worker.join();
                     if cancelled() {
                         continue;
                     }
                     match result {
                         Ok(Ok(lines)) => {
+                            let mut point = *point;
                             for line in lines {
-                                let stamp = DateTime::parse_from_rfc3339(&line.timestamp)
+                                let timestamp = DateTime::parse_from_rfc3339(&line.timestamp).ok();
+                                if point.hides(timestamp) {
+                                    continue;
+                                }
+                                let stamp = timestamp
                                     .map(|dt| {
                                         dt.with_timezone(&Local).format("%H:%M:%S%.3f").to_string()
                                     })
@@ -376,6 +482,7 @@ fn fetch(ui: &AppWindow, reset: bool, requests: &Requests) {
 }
 
 fn filter(logs: &LogState<'_>) {
+    let previous = logs.get_rows();
     let query = logs.get_query().to_lowercase();
     let stream = ["", "stdout", "stderr"][logs.get_stream_index() as usize];
     if query.is_empty() && stream.is_empty() {
@@ -405,6 +512,7 @@ fn filter(logs: &LogState<'_>) {
         .max_by_key(|message| message.chars().count())
         .unwrap_or_default();
     logs.set_longest(longest);
+    search::refresh(logs, previous);
 }
 
 fn export_text(logs: &LogState<'_>) -> String {
@@ -430,6 +538,73 @@ mod tests {
     use std::os::unix::fs::{PermissionsExt, symlink};
     use std::sync::mpsc;
     use std::time::Duration;
+
+    #[test]
+    fn clearing_uses_each_sources_last_timestamp_at_nanosecond_precision() {
+        let first = DateTime::parse_from_rfc3339("2026-01-01T10:00:00.123456780Z").unwrap();
+        let next = first + Duration::from_nanos(1);
+        let later = next + Duration::from_secs(60);
+        let mut alpha = ClearPoint::default();
+        let mut beta = ClearPoint::default();
+        alpha.include(Some(later));
+        beta.include(Some(first));
+        for _ in 0..2 {
+            let (mut a, mut b) = (alpha, beta);
+            assert!(a.hides(Some(first)));
+            assert!(a.hides(Some(later)));
+            assert!(b.hides(Some(first)));
+            assert!(!b.hides(Some(next)));
+        }
+        // A second clear preserves the first boundary for an idle source.
+        beta.include(Some(next));
+        assert!(alpha.hides(Some(later)));
+        assert!(beta.hides(Some(next)));
+        assert!(!ClearPoint::default().hides(Some(first)));
+    }
+
+    #[test]
+    fn inventory_changes_keep_clear_points_by_id_across_renames_and_repeated_clears() {
+        let source = |id: &str, name: &str, selected| LogSource {
+            id: id.into(),
+            name: name.into(),
+            selected,
+        };
+        let record = |name: &str| LogEntry {
+            source: name.into(),
+            timestamp: "2026-01-01T10:00:00Z".into(),
+            ..Default::default()
+        };
+        let requests = Requests::default();
+        requests.hide_history(
+            [source("a", "db", true), source("b", "worker", true)].into_iter(),
+            [record("db"), record("worker")].into_iter(),
+        );
+        let updated = [source("a", "renamed", false), source("c", "worker", true)];
+        assert!(requests.retain_history_points(&updated));
+        {
+            let points = requests.cleared.borrow();
+            assert_eq!(points.len(), 1);
+            assert!(points.contains_key("a"));
+        }
+        requests.hide_history(updated.into_iter(), [record("worker")].into_iter());
+        assert_eq!(requests.cleared.borrow().len(), 2);
+        assert!(requests.retain_history_points(&[source("a", "renamed", true)]));
+        assert!(!requests.retain_history_points(&[]));
+    }
+
+    #[test]
+    fn clearing_skips_only_seen_duplicates_and_undated_lines() {
+        let stamp = DateTime::parse_from_rfc3339("2026-01-01T10:00:00Z").ok();
+        let mut point = ClearPoint::default();
+        point.include(None);
+        point.include(stamp);
+        point.include(stamp);
+        assert!(point.hides(None));
+        assert!(!point.hides(None));
+        assert!(point.hides(stamp));
+        assert!(point.hides(stamp));
+        assert!(!point.hides(stamp));
+    }
 
     #[test]
     fn resets_serialize_batches_and_only_run_the_latest_replacement() {

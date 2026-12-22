@@ -250,8 +250,8 @@ export component Inspector inherits Rectangle {
                     clicked => { LogState.toggle-pause(); }
                 }
                 if View.tab == "Logs" && View.page == 0: PanelButton {
-                    icon: @image-url("icons/search.svg");
-                    tip: LogState.tools ? "Hide log controls" : "Search, filter and export logs";
+                    icon: @image-url("icons/filter.svg");
+                    tip: LogState.tools ? "Hide log filters" : "Filter and export logs";
                     active: LogState.tools || LogState.filtered;
                     clicked => { LogState.tools = !LogState.tools; }
                 }

@@ -3,6 +3,11 @@ import { Theme } from "theme.slint";
 import { View } from "state.slint";
 import { Field, Check } from "controls.slint";
 
+import { ToolButton, DisplayOption } from "log-controls.slint";
+
+export struct LogHit { row: int, start: int, end: int, run: int }
+export struct LogRun { start: int, end: int }
+export struct LogRange { first: int, count: int, raw: bool }
 export struct LogSource { id: string, name: string, selected: bool }
 export struct LogEntry { timestamp: string, stamp: string, source: string, stream: string, level: string, prefix: string, message: string }
 
@@ -31,6 +36,39 @@ export global LogState {
     in-out property <bool> tracking: true;
     in-out property <bool> timestamps: true;
     in-out property <bool> wrap: true;
+    in-out property <bool> cleared;
+    in-out property <bool> finding;
+    in-out property <bool> regex;
+    in-out property <bool> limited;
+    in-out property <bool> scanning;
+    in-out property <string> find-query;
+    in-out property <string> find-error;
+    in-out property <[LogHit]> hits;
+    in-out property <[LogRange]> ranges;
+    in-out property <[LogRun]> runs;
+    in-out property <[int]> marks;
+    in-out property <int> hit;
+    in-out property <int> focus-find;
+    in-out property <int> scroll-find;
+    callback clear-terminal();
+    callback scan(int, int);
+    public function visit(index: int) {
+        if self.hits.length > 0 {
+            self.hit = mod(index + self.hits.length, self.hits.length);
+            self.scroll-find += 1;
+        }
+    }
+    public function step(direction: int) { self.visit(self.hit + direction); }
+    public function open-find() {
+        self.finding = true;
+        self.focus-find += 1;
+    }
+    public function close-find() {
+        self.finding = false;
+        self.find-query = "";
+        self.regex = false;
+        self.scan(-1, 0);
+    }
     callback toggle-source(string);
     callback interrupt();
     callback fetch(bool);
@@ -216,13 +254,110 @@ component SourceChoice inherits LogButton {
     }
 }
 
+component ToolSurface inherits Rectangle {
+    background: #1a222d;
+    border-color: #303e50;
+    border-width: 1px;
+    border-radius: 5px;
+}
+
+component FindBar inherits ToolSurface {
+    height: 30px;
+    private property <bool> invalid: LogState.find-error != "";
+    private property <int> serial: LogState.focus-find;
+    border-color: invalid ? #f87171 : input.has-focus ? #407ab8 : #303e50;
+    init => { input.focus(); }
+    changed serial => { input.focus(); input.select-all(); }
+    HorizontalLayout {
+        padding: 2px; padding-left: 9px; spacing: 2px;
+        cross-axis-alignment: center;
+        Image { source: @image-url("icons/search.svg"); width: 15px; height: 15px; colorize: #8ba3bb; }
+        Rectangle { width: 3px; }
+        Rectangle {
+            min-width: 40px; horizontal-stretch: 1; clip: true;
+            if LogState.find-query == "": Text {
+                color: #92a4bb; text: "Find in logs"; font-size: 12px;
+                vertical-alignment: center;
+            }
+            FocusScope {
+                capture-key-pressed(e) => {
+                    if e.text == Key.Return && !e.modifiers.control {
+                        LogState.step(e.modifiers.shift ? -1 : 1); return accept;
+                    }
+                    reject
+                }
+                input := TextInput {
+                    width: 100%; height: 100%;
+                    single-line: true; vertical-alignment: center;
+                    font-size: 12px; text <=> LogState.find-query;
+                    selection-background-color: #23568b;
+                    color: #e6edf5;
+                    accessible-label: "Find in logs";
+                    edited => { LogState.scan(-1, 0); }
+                }
+            }
+        }
+        if LogState.find-query != "": ToolButton {
+            size: 13px; width: 20px; height: 22px;
+            icon: @image-url("icons/x.svg"); tip: "Clear search";
+            clicked => { LogState.find-query = ""; LogState.scan(-1, 0); input.focus(); }
+        }
+        ToolButton {
+            active: LogState.regex; size: 16px;
+            icon: @image-url("icons/regex.svg"); tip: "Use regular expression";
+            clicked => { LogState.regex = !LogState.regex; LogState.scan(-1, 0); input.focus(); }
+        }
+        Rectangle { width: 1px; height: 17px; background: #37465a; }
+        ToolButton {
+            icon: @image-url("icons/chevron-left.svg"); tip: "Previous match · Shift+Enter";
+            enabled: LogState.hits.length > 0;
+            clicked => { LogState.step(-1); input.focus(); }
+        }
+        Text {
+            min-width: 44px;
+            text: root.invalid ? (LogState.regex ? "Invalid regex" : "Too long") : LogState.scanning ? "…"
+                : LogState.hits.length > 0 ? "\{LogState.hit + 1}/\{LogState.hits.length}" + (LogState.limited ? "+" : "")
+                : LogState.find-query == "" ? "0/0" : "No results";
+            color: root.invalid || (LogState.find-query != "" && !LogState.scanning && LogState.hits.length == 0)
+                ? #ff9696 : #c0d1e3;
+            font-family: Theme.mono; font-size: 11px;
+            vertical-alignment: center; horizontal-alignment: center;
+            Tooltip { text: @markdown("\{root.invalid ? LogState.find-error : LogState.limited ? "First 50,000 matches" : "Match in filtered logs"}"); }
+        }
+        ToolButton {
+            icon: @image-url("icons/chevron-right.svg"); tip: "Next match · Enter";
+            enabled: LogState.hits.length > 0;
+            clicked => { LogState.step(1); input.focus(); }
+        }
+    }
+}
+
 component LogRow inherits Rectangle {
+    in property <int> row-index;
+    callback reveal(length, length);
+    private property <length> target-x;
+    private property <length> target-y;
+    private property <bool> pending;
+    private property <bool> active: LogState.hits.length > 0 && LogState.hits[LogState.hit].row == row-index;
+    // ListView first positions the row. A long wrapped record can still
+    // extend below the viewport, so reveal the match after layout settles.
+    Timer {
+        interval: 16ms;
+        running: root.pending && root.active;
+        triggered => {
+            root.pending = false;
+            root.reveal(detail.x + root.target-x, root.absolute-position.y + root.target-y);
+        }
+    }
+    private property <LogRange> span: row-index < LogState.ranges.length ? LogState.ranges[row-index]
+        : {first: 0, count: 0, raw: false};
+    background: active ? #22252b : transparent;
     in property <LogEntry> entry;
     in property <length> available;
     private property <length> stamp-width: LogState.timestamps ? 94px : 0px;
     private property <length> name-width: LogState.only-id == "" ? min(140px, available * 0.21) : 0px;
     private property <length> prefix: 12px + stamp-width + 48px + name-width;
-    private property <string> level: entry.level;
+    private property <string> level: span.raw ? "" : entry.level;
     x: 0px;
     width: LogState.wrap ? available : max(available, prefix + 12px + detail.preferred-width);
     height: max(17.25px, detail.preferred-height + 1px);
@@ -258,10 +393,45 @@ component LogRow inherits Rectangle {
         height: self.preferred-height;
         single-line: false;
         read-only: true;
-        text: root.entry.message;
+        text: root.span.raw ? root.entry.prefix + root.entry.message : root.entry.message;
         wrap: LogState.wrap ? word-wrap : no-wrap;
         color: #d8dee9;
         font-family: Theme.mono; font-size: 11.5px;
+    }
+    // Reuse Slint's UTF-8 selection layout so wrapped lines, tabs and fallback
+    // glyphs align exactly with the selectable text beneath each highlight.
+    // Adjacent matches share one highlight. Render a bounded window of
+    // runs on dense rows and draw the exact active occurrence last.
+    private property <int> visible-runs: min(24, span.count);
+    private property <int> window: active
+        ? clamp(LogState.hits[LogState.hit].run - span.first - 12, 0, span.count - visible-runs) : 0;
+    for i in visible-runs + (active ? 1 : 0): TextInput {
+        private property <bool> current: i == root.visible-runs;
+        private property <LogRun> hit: self.current
+            ? { start: LogState.hits[LogState.hit].start, end: LogState.hits[LogState.hit].end }
+            : LogState.runs[root.span.first + root.window + i];
+        private property <int> jump: LogState.scroll-find;
+        changed jump => { if self.current { self.set-selection-offsets(self.hit.end, self.hit.start); } }
+        changed width => { if self.current { self.set-selection-offsets(self.hit.end, self.hit.start); } }
+        x: detail.x; y: detail.y; width: detail.width; height: detail.height;
+        text: detail.text; wrap: detail.wrap;
+        font-family: Theme.mono; font-size: 11.5px;
+        single-line: false; read-only: true; enabled: false;
+        visible: !detail.has-selection;
+        accessible-role: none;
+        // A transparent solid brush skips the whole selection on FemtoVG.
+        color: @linear-gradient(90deg, transparent, transparent);
+        selection-background-color: self.current ? #ff9e33 : #ffe071;
+        selection-foreground-color: #111827;
+        init => { self.set-selection-offsets(self.hit.end, self.hit.start); }
+        changed hit => { self.set-selection-offsets(self.hit.end, self.hit.start); }
+        cursor-position-changed(pos) => {
+            if self.current {
+                root.target-x = pos.x;
+                root.target-y = pos.y;
+                root.pending = true;
+            }
+        }
     }
 }
 
@@ -286,16 +456,25 @@ export component Logs inherits Rectangle {
     background: Theme.dark ? #0d1015 : #12161e;
     private property <bool> compact: self.height < 320px;
 
+    private property <int> scroll-find: LogState.scroll-find;
+    changed scroll-find => { root.align-feed(); }
+    private property <bool> finding: LogState.finding;
+    changed finding => { if !self.finding { list.content-x = 0px; root.align-feed(); } }
+    function align-feed() {
+        if LogState.hits.length > 0 {
+            list.ensure-row-visible(LogState.hits[LogState.hit].row, instant);
+        } else if LogState.tracking && !LogState.scanning { root.end(); }
+    }
     function end() {
         LogState.tracking = true;
         if root.has-lines { list.ensure-row-visible(root.feed.length - 1, instant); }
     }
-    changed playing => { if root.playing { root.end(); } }
-    changed feed => { if LogState.tracking { root.end(); } }
+    changed playing => { if root.playing { root.align-feed(); } }
+    changed feed => { if LogState.tracking { root.align-feed(); } }
     copy-buffer := TextInput { visible: false; read-only: true; }
     Timer {
         running: LogState.notice != "";
-        interval: 2500ms;
+        interval: 1600ms;
         triggered => { LogState.notice = ""; }
     }
 
@@ -355,7 +534,7 @@ export component Logs inherits Rectangle {
                     horizontal-stretch: 1;
                     value <=> LogState.query;
                     search: true;
-                    hint: "Search logs";
+                    hint: "Filter lines";
                     edited => { LogState.filter(); }
                 }
                 Rectangle { width: 3px; }
@@ -384,31 +563,6 @@ export component Logs inherits Rectangle {
                     clicked => { root.end(); LogState.fetch(false); }
                 }
                 Divider { }
-                LogButton {
-                    width: 23px;
-                    checked: LogState.timestamps;
-                    icon: @image-url("icons/clock.svg"); hint: "Show timestamps";
-                    clicked => { LogState.timestamps = !LogState.timestamps; if LogState.tracking { root.end(); } }
-                }
-                LogButton {
-                    width: 23px;
-                    checked: LogState.wrap;
-                    icon: @image-url("icons/wrap-text.svg"); hint: "Wrap lines";
-                    clicked => { LogState.wrap = !LogState.wrap; if LogState.tracking { root.end(); } }
-                }
-                Divider { }
-                LogButton {
-                    width: 23px;
-                    icon: @image-url("icons/copy.svg"); hint: "Copy filtered logs";
-                    enabled: root.has-lines;
-                    clicked => {
-                        copy-buffer.text = LogState.export-text();
-                        copy-buffer.select-all();
-                        copy-buffer.copy();
-                        copy-buffer.text = "";
-                        LogState.notice = "Copied";
-                    }
-                }
                 LogButton {
                     width: 23px;
                     icon: @image-url("icons/download.svg"); hint: "Save filtered logs";
@@ -446,10 +600,10 @@ export component Logs inherits Rectangle {
                 changed content-width => {
                     self.content-x = max(self.visible-width - self.content-width, min(self.content-x, 0px));
                 }
-                y: parent.height < 70px ? 2px : 8px;
+                y: rail.flat || LogState.finding || LogState.cleared ? rail.y + 32px : 8px;
                 height: max(1px, parent.height - self.y - min(self.y, 4px));
-                width: parent.width;
-                changed height => { if LogState.tracking { root.end(); } }
+                x: 0px; width: parent.width - (rail.flat ? 9px : 49px);
+                changed height => { root.align-feed(); }
                 scrolled => {
                     if self.content-height + self.content-y <= self.visible-height + 10px {
                         LogState.tracking = true;
@@ -458,16 +612,117 @@ export component Logs inherits Rectangle {
                         LogState.interrupt();
                     }
                 }
-                for row in root.feed: LogRow { entry: row; available: list.visible-width; }
+                for row[i] in root.feed: LogRow {
+                    row-index: i; entry: row; available: list.visible-width;
+                    reveal(x, y) => {
+                        let top = y - list.absolute-position.y;
+                        if top < 0px || top > list.visible-height - 17px {
+                            list.content-y = clamp(list.content-y + list.visible-height / 2 - top,
+                                min(0px, list.visible-height - list.content-height), 0px);
+                        }
+                        if !LogState.wrap && (x + list.content-x < 0px || x + list.content-x > list.visible-width - 64px) {
+                            list.content-x = clamp(list.visible-width * 0.25 - x, list.visible-width - list.content-width, 0px);
+                        }
+                    }
+                }
+            }
+            if LogState.hits.length > 0: Rectangle {
+                x: list.width; y: list.y; width: 7px; height: list.visible-height;
+                for marker in LogState.marks: Rectangle {
+                    width: 6px; height: 2px;
+                    y: (parent.height - 3px) * LogState.hits[marker].row / max(1, root.feed.length - 1);
+                    background: #5a7188;
+                    TouchArea {
+                        mouse-cursor: pointer;
+                        clicked => { LogState.visit(marker); }
+                    }
+                }
+                Rectangle {
+                    width: 7px; height: 3px;
+                    y: (parent.height - 3px) * LogState.hits[LogState.hit].row / max(1, root.feed.length - 1);
+                    background: #ff9e33;
+                }
+            }
+            if LogState.cleared: LogButton {
+                x: 8px; y: rail.y + 2px;
+                width: rail.flat ? 26px : 118px; terminal: true; checked: true;
+                icon: @image-url("icons/rotate-cw.svg");
+                label: rail.flat ? "" : "Restore history"; hint: "Restore history";
+                clicked => { LogState.fetch(true); }
+            }
+            rail := ToolSurface {
+                private property <bool> flat: parent.height < 126px;
+                x: parent.width - self.width - 10px; y: self.flat ? 3px : 8px;
+                width: self.flat ? 114px : 30px;
+                height: self.flat ? 30px : 114px;
+                ToolButton {
+                    x: 2px; y: 2px;
+                    active: LogState.finding;
+                    icon: self.active ? @image-url("icons/x.svg") : @image-url("icons/search.svg");
+                    tip: self.active ? "Close search · Esc" : "Find in logs · Ctrl+F";
+                    clicked => { if LogState.finding { LogState.close-find(); } else { LogState.open-find(); } }
+                }
+                ToolButton {
+                    x: rail.flat ? 30px : 2px; y: rail.flat ? 2px : 30px;
+                    icon: @image-url("icons/sliders-horizontal.svg");
+                    tip: "Display options";
+                    clicked => { options.show(); }
+                    options := PopupWindow {
+                        x: -188px; y: rail.flat ? -70px : 0px;
+                        width: 182px; height: 68px;
+                        close-policy: close-on-click-outside;
+                        ToolSurface {
+                            VerticalLayout {
+                                padding: 6px;
+                                DisplayOption {
+                                    label: "Show timestamps";
+                                    checked: LogState.timestamps;
+                                    clicked => { LogState.timestamps = !LogState.timestamps; root.align-feed(); }
+                                }
+                                DisplayOption {
+                                    label: "Wrap lines";
+                                    checked: LogState.wrap;
+                                    clicked => { LogState.wrap = !LogState.wrap; root.align-feed(); }
+                                }
+                            }
+                        }
+                    }
+                }
+                ToolButton {
+                    x: rail.flat ? 58px : 2px; y: rail.flat ? 2px : 58px;
+                    icon: @image-url("icons/copy.svg");
+                    tip: self.success ? "Copied to clipboard" : "Copy filtered logs";
+                    success: LogState.notice == "Copied to clipboard";
+                    enabled: root.has-lines;
+                    clicked => {
+                        copy-buffer.text = LogState.export-text();
+                        copy-buffer.select-all();
+                        copy-buffer.copy();
+                        copy-buffer.text = "";
+                        LogState.notice = "Copied to clipboard";
+                    }
+                }
+                ToolButton {
+                    x: rail.flat ? 86px : 2px; y: rail.flat ? 2px : 86px;
+                    icon: @image-url("icons/eraser.svg");
+                    tip: "Clear terminal";
+                    enabled: LogState.records.length > 0;
+                    clicked => { LogState.clear-terminal(); }
+                }
+            }
+            if LogState.finding: FindBar {
+                width: min(374px, rail.x - (!LogState.cleared ? 14px : rail.flat ? 43px : 138px));
+                x: rail.x - self.width - 5px; y: rail.y;
             }
             if !root.has-lines: Text {
-                height: parent.height;
+                y: list.y; height: list.height; x: 0px; width: list.width;
                 horizontal-alignment: center; vertical-alignment: center;
                 font-size: 12px; color: #b6c6dc;
                 text: LogState.sources.length == 0 ? "No containers available"
                     : LogState.selection-count == 0 ? "Select a container to see its logs"
                     : LogState.loading ? "Loading logs…"
                     : LogState.error != "" ? "Could not read logs"
+                    : LogState.cleared && LogState.records.length == 0 ? "Terminal cleared"
                     : LogState.records.length > 0 ? "No matching log lines"
                     : "No logs in this time range";
             }
@@ -485,7 +740,7 @@ export component Logs inherits Rectangle {
         }
     }
     if LogState.notice != "": Rectangle {
-        x: parent.width - self.width - 12px; y: root.toolbar ? (root.stacked ? 57px : 38px) : 6px;
+        x: parent.width - self.width - 52px; y: parent.height - self.height - 8px;
         width: min(root.width - 24px, notice.preferred-width + 20px);
         height: 24px;
         background: #273244; border-radius: 3px;
