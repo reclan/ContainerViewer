@@ -296,8 +296,8 @@ export component TopBar inherits Rectangle {
         }
         if View.page != 2 && (View.page != 5 || DiskState.selected < 0): ResourceFilter { width: root.small ? min(166px, root.width - 450px) : root.width < 960px ? 166px : 210px; }
         if View.page == 2: Command {
-            label: "Search logs"; compact: root.small; icon: @image-url("icons/search.svg");
-            tip: "Search, filter and export logs · Ctrl+F";
+            label: "Log filters"; compact: root.small; icon: @image-url("icons/filter.svg");
+            tip: "Filter and export logs · /";
             active: LogState.global-tools || LogState.filtered;
             clicked => { LogState.global-tools = !LogState.global-tools; }
         }

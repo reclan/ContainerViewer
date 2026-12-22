@@ -1,0 +1,99 @@
+export component ToolButton inherits Rectangle {
+    in property <image> icon;
+    in property <string> tip;
+    in property <bool> active;
+    in property <bool> enabled: true;
+    in property <bool> success;
+    in property <length> size: 16px;
+    callback clicked();
+
+    width: 26px;
+    height: 26px;
+    border-radius: 4px;
+    border-width: key.has-focus ? 1px : 0px;
+    border-color: #90c6ff;
+    opacity: enabled ? 1 : 0.45;
+    background: touch.pressed ? #183d64 : active ? #204368
+        : touch.has-hover || key.has-focus ? #283849 : transparent;
+    accessible-role: button;
+    accessible-label: tip;
+    accessible-enabled: enabled;
+    accessible-action-default => { if root.enabled { root.clicked(); } }
+    forward-focus: key;
+
+    Tooltip { text: @markdown("\{root.tip}"); }
+    Image {
+        width: root.size;
+        height: root.size;
+        source: root.success ? @image-url("icons/check.svg") : root.icon;
+        colorize: root.success ? #52dfb2 : root.active ? #c9e4ff
+            : touch.has-hover || key.has-focus ? #83c0ff : #489fff;
+        accessible-role: none;
+    }
+    key := FocusScope {
+        enabled: root.enabled;
+        key-pressed(e) => {
+            if e.text == Key.Return || e.text == Key.Space { root.clicked(); return accept; }
+            reject
+        }
+    }
+    touch := TouchArea {
+        enabled: root.enabled;
+        mouse-cursor: pointer;
+        clicked => { root.clicked(); }
+    }
+}
+
+export component DisplayOption inherits Rectangle {
+    in property <string> label;
+    in property <bool> checked;
+    callback clicked();
+
+    height: 28px;
+    border-radius: 4px;
+    border-width: key.has-focus ? 1px : 0px;
+    border-color: #90c6ff;
+    background: touch.pressed ? #203249 : touch.has-hover || key.has-focus ? #283849 : transparent;
+    accessible-role: switch;
+    accessible-label: label;
+    accessible-checkable: true;
+    accessible-checked: checked;
+    accessible-action-default => { root.clicked(); }
+    forward-focus: key;
+
+    Rectangle {
+        x: 9px;
+        width: 25px;
+        height: 10px;
+        border-radius: 5px;
+        background: root.checked ? #255f9f : #5a6878;
+        Rectangle {
+            x: root.checked ? parent.width - self.width + 1px : -1px;
+            width: 14px;
+            height: self.width;
+            border-radius: 7px;
+            background: root.checked ? #489fff : #dbe2eb;
+            animate x, background { duration: 100ms; easing: ease-out; }
+        }
+    }
+    Text {
+        x: 44px;
+        width: parent.width - self.x - 6px;
+        text: root.label;
+        font-size: 12px;
+        color: #f2f6fc;
+        vertical-alignment: center;
+        overflow: elide;
+        accessible-role: none;
+    }
+    key := FocusScope {
+        key-pressed(e) => {
+            if e.text == Key.Return || e.text == Key.Space { root.clicked(); return accept; }
+            reject
+        }
+    }
+    touch := TouchArea {
+        mouse-cursor: pointer;
+        clicked => { root.clicked(); }
+    }
+}
