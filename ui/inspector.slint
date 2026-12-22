@@ -1,7 +1,7 @@
 import { Charts } from "stats.slint";
 import { ScrollView, ListView } from "std-widgets.slint";
 import { Button, Label, Glyph } from "controls.slint";
-import { View } from "state.slint";
+import { View, EnvironmentEntry } from "state.slint";
 import { Theme } from "theme.slint";
 import { Logs, LogState } from "logs.slint";
 
@@ -61,8 +61,43 @@ component Files inherits Rectangle {
     }
 }
 
+component EnvironmentField inherits Rectangle {
+    in property <EnvironmentEntry> entry;
+    in property <length> key-width;
+    callback toggle();
+    height: max(33px, name.preferred-height + 10px, value.preferred-height + 16px);
+    Rectangle { x: 0; width: root.key-width; background: Theme.alt; }
+    Rectangle { x: root.key-width - 1px; width: 1px; background: Theme.subtle; }
+    name := TextInput {
+        x: 12px; y: 9px; width: root.key-width - 24px; height: self.preferred-height;
+        text: root.entry.name; color: Theme.muted; font-family: Theme.mono; font-size: 11.5px;
+        read-only: true; single-line: false; wrap: char-wrap; selection-background-color: Theme.accent;
+    }
+    Rectangle {
+        x: root.key-width + 12px; y: 4px; width: parent.width - self.x - 12px; height: parent.height - 8px;
+        border-width: 1px; border-radius: 4px;
+        border-color: value.has-focus ? Theme.accent : Theme.strong;
+        background: Theme.input;
+        value := TextInput {
+            x: 8px; y: 4px; width: parent.width - 42px; height: self.preferred-height;
+            text: root.entry.value; color: Theme.text; font-family: Theme.mono; font-size: 11.5px;
+            read-only: true; single-line: false; wrap: char-wrap; selection-background-color: Theme.accent;
+            accessible-label: root.entry.name;
+        }
+        PanelButton {
+            x: parent.width - self.width - 2px; y: 1px; width: 28px; size: 15px;
+            active: root.entry.revealed;
+            icon: self.active ? @image-url("icons/eye-off.svg") : @image-url("icons/eye.svg");
+            tip: (self.active ? "Hide " : "Show ") + root.entry.name;
+            clicked => { root.toggle(); }
+        }
+    }
+    Rectangle { height: 1px; y: parent.height - 1px; background: Theme.subtle; }
+}
+
 component Inspection inherits Rectangle {
-    private property <length> key-width: self.width < 620px ? 132px : 160px;
+    private property <length> key-width: View.environment.length > 0 ? clamp(self.width * 0.25, 160px, 280px) :
+        self.width < 620px ? 132px : 160px;
     ScrollView {
         horizontal-scrollbar-policy: always-off;
         content-width: self.visible-width;
@@ -83,6 +118,20 @@ component Inspection inherits Rectangle {
                     read-only: true; single-line: false; wrap: word-wrap; selection-background-color: Theme.accent;
                 }
                 Rectangle { height: 1px; y: parent.height - 1px; background: Theme.subtle; }
+            }
+            if View.environment.length > 0: Rectangle {
+                height: 27px; background: Theme.header;
+                HorizontalLayout {
+                    padding-left: 12px; spacing: 7px; cross-axis-alignment: center; alignment: start;
+                    Label { text: "Environment"; font-size: 11.5px; font-weight: 600; }
+                    Label { text: "\{View.environment.length}"; font-size: 11px; color: Theme.muted; }
+                }
+                Rectangle { height: 1px; y: parent.height - 1px; background: Theme.line; }
+            }
+            for entry[i] in View.environment: EnvironmentField {
+                entry: entry;
+                key-width: root.key-width;
+                toggle => { View.toggle-environment(i); }
             }
         }
     }
@@ -135,11 +184,11 @@ component ExecPane inherits Rectangle {
 
 export component Inspector inherits Rectangle {
     private property <bool> narrow: self.width < 620px;
-    private property <bool> raw;
+    private property <bool> raw: inspecting && View.body != "";
     private property <bool> plots;
     private property <bool> inspecting: View.page == 0 && View.tab == "Inspect" && View.inspection.length > 0;
     private property <string> resource: View.detail-key + "/" + View.tab;
-    changed resource => { root.raw = false; root.plots = View.maximized; }
+    changed resource => { root.plots = View.maximized; }
     background: Theme.panel;
     clip: true;
     VerticalLayout {
@@ -177,7 +226,7 @@ export component Inspector inherits Rectangle {
                 if root.inspecting: PanelButton {
                     icon: @image-url("icons/code-xml.svg"); active: root.raw;
                     tip: root.raw ? "Show fields" : "Show raw JSON, including environment values";
-                    clicked => { root.raw = !root.raw; }
+                    clicked => { View.body = root.raw ? "" : View.inspection-json(); }
                 }
                 if View.tab == "Stats" && View.charts.length >= 7: PanelButton {
                     icon: @image-url("icons/activity.svg"); active: root.plots;

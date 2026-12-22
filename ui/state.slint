@@ -1,4 +1,5 @@
 export struct PortLabel { offset: int, length: int, binding: string }
+export struct EnvironmentEntry { name: string, value: string, revealed: bool }
 
 export struct Item {
     key: string, name: string, subtitle: string, status: string, tone: int,
@@ -79,6 +80,9 @@ export global View {
     in-out property <string> folder;
     in-out property <[Item]> files;
     in-out property <[Item]> inspection;
+    in-out property <[EnvironmentEntry]> environment;
+    callback toggle-environment(int);
+    callback inspection-json() -> string;
     in-out property <string> notice;
     in-out property <bool> fail;
     in-out property <bool> busy;
