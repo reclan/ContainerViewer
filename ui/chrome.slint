@@ -276,7 +276,7 @@ export component TopBar inherits Rectangle {
             clicked => { View.action("restart", root.target); }
         }
         Separator {}
-        if View.page == 1 || View.page == 3 || View.page == 4: StatusFilter { compact: root.tight; }
+        if View.page == 1 || View.page == 3: StatusFilter { compact: root.tight; }
         if View.page == 0 || View.page == 2 || View.page == 5: Command {
             label: "Group"; icon: @image-url("icons/layers.svg"); compact: root.tight;
             tip: "Group by Compose project"; enabled: View.page == 0; active: self.enabled && View.grouped;

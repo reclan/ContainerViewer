@@ -167,6 +167,7 @@ pub fn open(ui: &AppWindow, tab: &str) {
     view.set_body(Default::default());
     match (view.get_page(), tab) {
         (0, "Logs" | "Stats") => {}
+        (4, "Info" | "Source" | "Error" | "Logs" | "History") => {}
         (0, "Inspect") => load(ui, |_, key, _| {
             let value = docker::inspect("container", key)?;
             Ok(Content::Inspection {
@@ -308,15 +309,6 @@ fn render(page: i32, key: &str, tab: &str) -> Result<String> {
                 ("Project", volume.project),
                 ("Mountpoint", volume.mountpoint),
             ]))
-        }
-        ("build", "Overview") => Ok(build_summary(&docker::inspect(kind, key)?)),
-        ("build", "Logs") => {
-            let text = docker::build_logs(key)?;
-            Ok(if text.is_empty() {
-                "No build output recorded.".into()
-            } else {
-                text
-            })
         }
         _ => bail!("Unknown {kind} tab."),
     }
@@ -574,42 +566,6 @@ fn image_summary(v: &Value) -> String {
     ])
 }
 
-fn build_summary(v: &Value) -> String {
-    fields(&[
-        ("Reference", text(&v["Ref"])),
-        ("Status", text(&v["Status"])),
-        ("Started", date(&text(&v["StartedAt"]))),
-        ("Finished", date(&text(&v["CompletedAt"]))),
-        (
-            "Duration",
-            v["Duration"]
-                .as_u64()
-                .map(|d| format!("{:.2} s", d as f64 / 1e9))
-                .unwrap_or_default(),
-        ),
-        (
-            "Steps",
-            format!(
-                "{} of {} complete",
-                v["NumCompletedSteps"].as_u64().unwrap_or_default(),
-                v["NumTotalSteps"].as_u64().unwrap_or_default()
-            ),
-        ),
-        (
-            "Cached steps",
-            v["NumCachedSteps"].as_u64().unwrap_or_default().to_string(),
-        ),
-        (
-            "Materials",
-            v["Materials"].as_array().map_or(0, Vec::len).to_string(),
-        ),
-        (
-            "Attachments",
-            v["Attachments"].as_array().map_or(0, Vec::len).to_string(),
-        ),
-    ])
-}
-
 fn layers(items: &[docker::Layer]) -> String {
     if items.is_empty() {
         return "No layers found.".into();
@@ -792,7 +748,6 @@ mod tests {
         assert!(summary.contains("[::1]:8000 → 3000/tcp"));
         assert!(!summary.contains("secret"));
         assert!(!image_summary(&inspect).contains("secret"));
-        assert!(!build_summary(&inspect).contains("secret"));
         let history = layers(&[docker::Layer {
             created_by: "/bin/sh -c #(nop) ENV TOKEN=secret".into(),
             ..Default::default()

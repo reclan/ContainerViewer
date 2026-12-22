@@ -1,0 +1,529 @@
+import { ListView, ScrollView } from "std-widgets.slint";
+import { BuildStatus, BuildPicker } from "builds.slint";
+import { Button, Glyph, Label } from "controls.slint";
+import { ToolButton } from "log-controls.slint";
+import { Theme } from "theme.slint";
+import { View } from "state.slint";
+
+export struct BuildField { name: string, note: string, value: string }
+export struct BuildSegment { label: string, value: string, share: float, step: string, tip: string, export: bool }
+export struct BuildLine { text: string, keyword: string, argument: bool, comment: bool }
+
+export global BuildInfo {
+    in-out property <int> revision;
+    in-out property <string> notice;
+    in-out property <string> warning;
+    in-out property <string> builder;
+    in-out property <string> status;
+    in-out property <string> started;
+    in-out property <int> tone;
+    out property <bool> running: tone == 2;
+    in-out property <[string]> platforms;
+    in-out property <string> platform;
+    callback choose-platform(string);
+
+    // Inspect and raw progress can arrive in either order.
+    in-out property <string> record-elapsed;
+    in-out property <string> record-cache;
+    in-out property <string> record-share;
+    in-out property <string> record-progress;
+    in-out property <string> step-elapsed;
+    in-out property <string> step-cache;
+    in-out property <string> step-share;
+    in-out property <string> progress;
+    in-out property <string> step-time;
+    in-out property <string> parallel;
+    in-out property <[BuildSegment]> segments;
+    callback jump-step(string);
+
+    in-out property <[BuildField]> origin;
+    in-out property <[BuildField]> dependencies;
+    in-out property <[string]> args;
+    callback argument(int) -> string;
+    in-out property <[BuildField]> config;
+    in-out property <[BuildField]> results;
+
+    in-out property <string> dockerfile;
+    in-out property <string> error;
+    in-out property <string> excerpt;
+    in-out property <int> error-row: -1;
+    in-out property <bool> snippet;
+    in-out property <string> source;
+    in-out property <[BuildLine]> lines;
+    in-out property <string> longest;
+    in-out property <bool> wrap: true;
+    out property <bool> failed: View.tabs.length > 1 && View.tabs[1] == "Error";
+    out property <color> link: Theme.dark ? #79b2ff : Theme.accent;
+}
+
+component SmallLabel inherits Label {
+    font-size: 11.5px;
+    color: Theme.muted;
+}
+
+component Rule inherits Rectangle {
+    height: 1px;
+    background: Theme.line;
+}
+
+component Action inherits Rectangle {
+    in property <string> hint;
+    in property <bool> enabled: true;
+    out property <bool> hover: enabled && (hit.has-hover || key.has-focus);
+    callback clicked();
+    background: hover ? Theme.hover : transparent;
+    accessible-role: button;
+    accessible-label: hint;
+    accessible-enabled: enabled;
+    accessible-action-default => { if root.enabled { root.clicked(); } }
+    Tooltip { text: @markdown("\{root.hint}"); }
+    forward-focus: key;
+    key := FocusScope {
+        enabled: root.enabled;
+        key-pressed(e) => {
+            if e.text == Key.Return || e.text == Key.Space { root.clicked(); return accept; }
+            reject
+        }
+    }
+    hit := TouchArea {
+        enabled: root.enabled;
+        mouse-cursor: pointer;
+        clicked => { root.clicked(); }
+    }
+}
+
+component Link inherits Action {
+    in property <string> label;
+    in property <color> ink: BuildInfo.link;
+    hint: label;
+    height: 22px; width: title.preferred-width + 29px;
+    border-radius: 3px;
+    title := SmallLabel { x: 5px; color: root.ink; text: root.label; font-weight: 500; }
+    Glyph {
+        x: parent.width - 18px; size: 13px; colorize: root.ink;
+        source: @image-url("icons/chevron-right.svg");
+    }
+}
+
+component Platform inherits Rectangle {
+    in property <bool> terminal;
+    width: BuildInfo.platforms.length > 1 ? 136px : min(142px, title.preferred-width);
+    height: 26px;
+    title := SmallLabel {
+        visible: BuildInfo.platforms.length <= 1;
+        text: BuildInfo.platform == "" ? "—" : BuildInfo.platform;
+        font-family: Theme.mono; color: root.terminal ? #b5c3d6 : Theme.muted;
+        Tooltip { text: @markdown("Platform · \{parent.text}"); }
+    }
+    if BuildInfo.platforms.length > 1: BuildPicker {
+        width: parent.width; all: false;
+        choices: BuildInfo.platforms;
+        current: BuildInfo.platform;
+        accessible-role: combobox;
+        accessible-label: "Build platform";
+        selected(value) => {
+            if value != BuildInfo.platform { BuildInfo.choose-platform(value); }
+        }
+    }
+}
+
+component Metrics inherits Rectangle {
+    private property <bool> narrow: self.width < 510px;
+    private property <string> elapsed: BuildInfo.record-elapsed == "" || (BuildInfo.running && BuildInfo.step-elapsed != "")
+        ? BuildInfo.step-elapsed : BuildInfo.record-elapsed;
+    private property <bool> use-steps: BuildInfo.record-cache == "" || (BuildInfo.running && BuildInfo.step-cache != "");
+    private property <string> cached: use-steps ? BuildInfo.step-cache : BuildInfo.record-cache;
+    private property <string> share: use-steps ? BuildInfo.step-share : BuildInfo.record-share;
+    height: narrow ? 104px : 58px;
+    for name[i] in ["Elapsed", "Step time", "Cached", "Parallel"]: Rectangle {
+        x: mod(i, root.narrow ? 2 : 4) * self.width;
+        y: root.narrow && i > 1 ? 56px : 10px;
+        width: root.width / (root.narrow ? 2 : 4); height: 38px;
+        if self.x > 0px: Rectangle { x: 0px; width: 1px; background: Theme.line; }
+        SmallLabel {
+            x: 13px; y: 0px; height: 15px;
+            text: i == 2 && root.share != "" ? "Cached · " + root.share : name;
+        }
+        Label {
+            private property <string> metric: i == 0 ? root.elapsed : i == 1 ? BuildInfo.step-time
+                : i == 2 ? root.cached : BuildInfo.parallel;
+            x: 13px; y: 16px; width: parent.width - 18px; height: 23px;
+            text: self.metric == "" ? "—" : self.metric;
+            font-family: Theme.mono; font-weight: 600; font-size: parent.width < 140px ? 14px : 16px;
+        }
+        Tooltip {
+            text: @markdown("\{i == 0 ? "Wall time of the build" : i == 1 ? "Sum of measured step durations"
+                : i == 2 ? "Cached steps / total steps" : "Time with at least two concurrent steps"}");
+        }
+    }
+}
+
+component Timing inherits Rectangle {
+    height: 48px;
+    pure function tint(exporting: bool) -> color {
+        return exporting ? (Theme.dark ? #ae97fa : #7454c2) : (Theme.dark ? #579cff : #2563eb);
+    }
+    HorizontalLayout {
+        height: 14px; y: 0px; padding-left: 13px; padding-right: 13px; spacing: 2px;
+        for part in BuildInfo.segments: Action {
+            width: BuildInfo.segments.length == 1 ? root.width - 26px
+                : clamp((root.width - 28px) * part.share, 12px, root.width - 40px);
+            border-radius: 2px;
+            background: root.tint(part.export).brighter(self.hover ? 0.18 : 0);
+            hint: part.tip; enabled: part.step != "";
+            clicked => { BuildInfo.jump-step(part.step); }
+        }
+    }
+    HorizontalLayout {
+        y: 18px; height: 24px; padding-left: 9px; padding-right: 8px; spacing: 4px;
+        for part in BuildInfo.segments: Action {
+            width: legend.preferred-width;
+            hint: part.tip; enabled: part.step != "";
+            clicked => { BuildInfo.jump-step(part.step); }
+            legend := HorizontalLayout {
+                spacing: 6px; padding-left: 4px; padding-right: 4px; cross-axis-alignment: center;
+                Rectangle { width: 7px; height: 7px; border-radius: 4px; background: root.tint(part.export); }
+                SmallLabel { text: part.label; }
+                SmallLabel { text: part.value; color: Theme.text; font-family: Theme.mono; font-weight: 600; }
+            }
+        }
+        Rectangle { horizontal-stretch: 1; }
+        if root.width > 405px && BuildInfo.segments[BuildInfo.segments.length - 1].export: Link {
+            private property <BuildSegment> part: BuildInfo.segments[BuildInfo.segments.length - 1];
+            label: "\{round(self.part.share * 100)}% in export";
+            hint: self.part.tip; enabled: self.part.step != "";
+            clicked => { BuildInfo.jump-step(self.part.step); }
+        }
+    }
+}
+
+component Section inherits Rectangle {
+    in property <string> title;
+    in property <string> detail;
+    in property <int> count: -1;
+    in property <bool> fold;
+    in property <bool> expanded;
+    in property <bool> source;
+    callback toggle();
+    height: 27px; background: Theme.alt;
+    if root.fold: Action { hint: root.title; clicked => { root.toggle(); } }
+    HorizontalLayout {
+        padding-left: 13px; padding-right: 9px; spacing: 7px; cross-axis-alignment: center;
+        if root.fold: Glyph {
+            size: 13px;
+            source: root.expanded ? @image-url("icons/chevron-down.svg") : @image-url("icons/chevron-right.svg");
+        }
+        SmallLabel { text: root.title; font-weight: 600; }
+        if root.count >= 0: SmallLabel { text: "\{root.count}"; font-family: Theme.mono; }
+        Rectangle { horizontal-stretch: 1; }
+        if root.detail != "": SmallLabel { text: root.detail; }
+        if root.source: Link {
+            label: BuildInfo.failed ? "Error" : "Dockerfile";
+            clicked => { View.show-tab(BuildInfo.failed ? "Error" : "Source"); }
+        }
+    }
+    Rule { y: 0px; }
+    Rule { y: parent.height - 1px; }
+}
+
+component FieldRow inherits Rectangle {
+    in property <BuildField> item;
+    height: 27px;
+    HorizontalLayout {
+        padding-left: 9px; padding-right: 8px; spacing: 8px; cross-axis-alignment: center;
+        Action {
+            min-width: 0px; horizontal-stretch: 1; height: 22px;
+            hint: root.item.name == "" ? "Unavailable" : "Copy  ·  " + root.item.name;
+            enabled: root.item.name != "";
+            clicked => { View.action("copy-text", root.item.name); }
+            SmallLabel {
+                x: 4px; width: parent.width - 8px; color: Theme.text;
+                text: root.item.name == "" ? "—" : root.item.name;
+            }
+        }
+        SmallLabel {
+            width: root.width < 540px ? 75px : 106px;
+            text: root.item.note == "" ? "—" : root.item.note;
+            Tooltip { text: @markdown("\{root.item.note}"); }
+        }
+        Action {
+            width: min(243px, root.width * 0.33); height: 22px;
+            hint: root.item.value == "" ? "Unavailable" : "Copy  ·  " + root.item.value;
+            enabled: root.item.value != "";
+            clicked => { View.action("copy-text", root.item.value); }
+            SmallLabel {
+                x: 2px; width: parent.width - 25px;
+                text: root.item.value == "" ? "—" : root.item.value;
+                horizontal-alignment: right; font-family: Theme.mono;
+            }
+            if root.item.value != "": Glyph {
+                x: parent.width - 17px; size: 13px; source: @image-url("icons/copy.svg");
+                colorize: parent.hover ? BuildInfo.link : Theme.dim;
+            }
+        }
+    }
+    Rule { y: parent.height - 1px; background: Theme.subtle; }
+}
+
+component Argument inherits Rectangle {
+    in property <string> name;
+    in property <int> index;
+    private property <bool> revealed;
+    private property <string> value;
+    height: max(29px, display.preferred-height + 10px);
+    SmallLabel {
+        x: 13px; width: parent.width * 0.36; text: root.name; font-family: Theme.mono; color: Theme.text;
+        Tooltip { text: @markdown("\{root.name}"); }
+    }
+    display := TextInput {
+        x: parent.width * 0.4; y: 5px; height: self.preferred-height; width: parent.width - self.x - 45px;
+        text: root.revealed ? root.value : "••••••••"; color: Theme.muted;
+        font-size: 11.5px; font-family: Theme.mono;
+        read-only: true; single-line: false; wrap: char-wrap;
+    }
+    Button {
+        x: parent.width - 35px; width: 26px; height: 23px; inset: 5px; flat: true; size: 15px;
+        icon: root.revealed ? @image-url("icons/eye-off.svg") : @image-url("icons/eye.svg");
+        tip: (root.revealed ? "Hide " : "Reveal ") + root.name;
+        clicked => {
+            root.revealed = !root.revealed;
+            root.value = root.revealed ? BuildInfo.argument(root.index) : "";
+        }
+    }
+    Rule { y: parent.height - 1px; background: Theme.subtle; }
+}
+
+component Notice inherits Rectangle {
+    in property <string> message;
+    ScrollView {
+        x: 10px; width: parent.width - 20px; height: parent.height - 28px; y: 0px;
+        horizontal-scrollbar-policy: always-off;
+        content-width: self.visible-width; content-height: text.preferred-height + 12px;
+        text := SmallLabel {
+            x: 0px; y: max(6px, (parent.visible-height - self.preferred-height) / 2);
+            width: parent.visible-width; height: self.preferred-height;
+            text: root.message; wrap: word-wrap; horizontal-alignment: center;
+        }
+    }
+    Link { y: parent.height - 27px; label: "Show logs"; clicked => { View.show-tab("Logs"); } }
+}
+
+export component BuildInfoPane inherits Rectangle {
+    clip: true; background: Theme.panel;
+    private property <int> revision: BuildInfo.revision;
+    private property <bool> arguments;
+    private property <bool> settings;
+    changed revision => { root.arguments = false; root.settings = false; }
+    if BuildInfo.notice != "": Notice { message: BuildInfo.notice; }
+    if BuildInfo.notice == "": ScrollView {
+        private property <int> revision: BuildInfo.revision;
+        changed revision => { self.content-y = 0px; }
+        horizontal-scrollbar-policy: always-off;
+        content-width: self.visible-width;
+        content-height: rows.preferred-height;
+        rows := VerticalLayout {
+            x: 0px; y: 0px; width: parent.visible-width; height: self.preferred-height;
+            heading := Rectangle {
+                height: 35px;
+                private property <color> ink: BuildInfo.failed ? Theme.red : BuildInfo.running ? BuildInfo.link
+                    : BuildInfo.tone == 1 ? Theme.green : Theme.muted;
+                HorizontalLayout {
+                    padding-left: 12px; padding-right: 13px; spacing: 9px; cross-axis-alignment: center;
+                    BuildStatus { tone: BuildInfo.tone; status: BuildInfo.status; }
+                    Label {
+                        text: View.detail; font-weight: 600; font-size: 12px;
+                        Tooltip { text: @markdown("\{View.detail}  \n\{View.detail-key}"); }
+                    }
+                    SmallLabel { text: BuildInfo.status; color: heading.ink; font-weight: 500; }
+                    Rectangle { horizontal-stretch: 1; }
+                    if BuildInfo.builder != "": SmallLabel {
+                        text: BuildInfo.builder; max-width: root.width * 0.18;
+                        Tooltip { text: @markdown("Builder · \{BuildInfo.builder}"); }
+                    }
+                    Platform { }
+                    if root.width > 515px: SmallLabel { text: BuildInfo.started; }
+                }
+                Rule { y: parent.height - 1px; }
+            }
+            Metrics { }
+            if BuildInfo.segments.length > 0: Timing { }
+            if BuildInfo.running || BuildInfo.failed: Rectangle {
+                height: 33px;
+                HorizontalLayout {
+                    padding-left: 13px; padding-right: 8px; spacing: 8px; cross-axis-alignment: center;
+                    SmallLabel {
+                        horizontal-stretch: 1;
+                        text: BuildInfo.running ? (BuildInfo.progress == "" ? BuildInfo.record-progress : BuildInfo.progress)
+                            : (BuildInfo.error == "" ? "Build failed" : BuildInfo.error);
+                        color: BuildInfo.running ? Theme.muted : Theme.red;
+                        Tooltip { text: @markdown("\{parent.text}"); }
+                    }
+                    Link { label: "Show logs"; clicked => { View.show-tab("Logs"); } }
+                }
+            }
+            Section { title: "Source details"; source: true; }
+            for item in BuildInfo.origin: FieldRow { item: item; }
+            Section { title: "Dependencies"; count: BuildInfo.dependencies.length; detail: "Platform  ·  Digest"; }
+            for item in BuildInfo.dependencies: FieldRow { item: item; }
+            if BuildInfo.args.length > 0: Section {
+                title: "Build arguments"; count: BuildInfo.args.length; fold: true;
+                expanded: root.arguments; toggle => { root.arguments = !root.arguments; }
+            }
+            if root.arguments: VerticalLayout {
+                for name[i] in BuildInfo.args: Argument { name: name; index: i; }
+            }
+            if BuildInfo.config.length > 0: Section {
+                title: "Configuration"; count: BuildInfo.config.length; fold: true;
+                expanded: root.settings; toggle => { root.settings = !root.settings; }
+            }
+            if root.settings: VerticalLayout {
+                for item in BuildInfo.config: FieldRow { item: item; }
+            }
+            Section { title: "Build results"; count: BuildInfo.results.length; detail: "Size  ·  Digest"; }
+            for item in BuildInfo.results: FieldRow { item: item; }
+            if BuildInfo.warning != "": Rectangle {
+                height: warning.preferred-height + 14px;
+                warning := SmallLabel {
+                    x: 13px; width: parent.width - 26px;
+                    text: BuildInfo.warning; wrap: word-wrap; color: Theme.amber;
+                }
+            }
+        }
+    }
+}
+
+component SourceLine inherits Rectangle {
+    in property <BuildLine> line;
+    in property <int> index;
+    in property <length> available;
+    private property <bool> error: index == BuildInfo.error-row;
+    private property <length> gutter: BuildInfo.snippet ? 0px : BuildInfo.lines.length >= 1000 ? 56px : 40px;
+    x: 0px; width: BuildInfo.wrap ? available : max(available, code.x + code.preferred-width + 12px);
+    height: max(19px, code.preferred-height + 3px);
+    background: error ? #502832 : transparent;
+    if !BuildInfo.snippet: Rectangle {
+        x: 0px; width: root.gutter;
+        SmallLabel {
+            x: 0px; y: 1px; width: parent.width - 9px; height: code.preferred-height;
+            text: "\{root.index + 1}"; color: root.error ? #ffb3b3 : #899ab0;
+            font-family: Theme.mono; horizontal-alignment: right; vertical-alignment: top;
+        }
+        Rectangle { x: parent.width - 1px; width: 1px; background: #283243; }
+    }
+    code := TextInput {
+        x: root.gutter + 12px; y: 1px; width: root.width - self.x - 12px; height: self.preferred-height;
+        read-only: true; single-line: false;
+        text: root.line.text; color: root.line.comment ? #91a4bb : #d9e2ed;
+        font-family: Theme.mono; font-size: 11.5px;
+        wrap: BuildInfo.wrap ? char-wrap : no-wrap;
+    }
+    // The selectable text keeps the exact historical line, including leading
+    // whitespace. Only paint the instruction over it while nothing is selected.
+    if root.line.keyword != "" && !code.has-selection: Text {
+        x: code.x; y: code.y; width: code.width; height: code.height;
+        text: root.line.keyword; color: root.line.argument ? #ffcc68 : #7db7ff;
+        font-family: Theme.mono; font-size: 11.5px; font-weight: 600;
+        wrap: code.wrap; accessible-role: none;
+    }
+}
+
+component SourceFile inherits Rectangle {
+    background: Theme.dark ? #0d1015 : #12161e;
+    private property <int> revision: BuildInfo.revision;
+    private property <bool> pending: BuildInfo.error-row >= 0;
+    function reveal() {
+        if BuildInfo.error-row >= 0 { list.ensure-row-visible(BuildInfo.error-row, instant); }
+    }
+    // Error text can wrap. Wait for the footer to take its final height
+    // before bringing the marked row into the remaining viewport.
+    Timer {
+        interval: 16ms; running: root.pending;
+        triggered => { root.pending = false; root.reveal(); }
+    }
+    changed revision => { list.content-x = 0px; list.content-y = 0px; root.pending = BuildInfo.error-row >= 0; }
+    measure := Text {
+        visible: false; text: BuildInfo.longest;
+        font-family: Theme.mono; font-size: 11.5px;
+    }
+    VerticalLayout {
+        Rectangle {
+            height: 34px;
+            HorizontalLayout {
+                padding-left: 12px; padding-right: 8px; spacing: 7px; cross-axis-alignment: center;
+                Glyph { source: @image-url("icons/file.svg"); size: 15px; colorize: #b5c3d6; }
+                SmallLabel {
+                    text: BuildInfo.snippet ? "Error excerpt" : BuildInfo.dockerfile == "" ? "Dockerfile" : BuildInfo.dockerfile;
+                    color: #d9e2ed; horizontal-stretch: 1;
+                    Tooltip { text: @markdown("\{parent.text}"); }
+                }
+                Platform { terminal: true; }
+                if BuildInfo.error-row >= 0: Link {
+                    label: BuildInfo.snippet ? "Error" : "Line \{BuildInfo.error-row + 1}";
+                    ink: #ffaaaa; background: self.hover ? #283849 : transparent;
+                    clicked => { root.reveal(); }
+                }
+                ToolButton {
+                    icon: @image-url("icons/wrap-text.svg"); active: BuildInfo.wrap;
+                    tip: "Wrap lines"; clicked => { BuildInfo.wrap = !BuildInfo.wrap; }
+                }
+                ToolButton {
+                    icon: @image-url("icons/copy.svg");
+                    tip: BuildInfo.snippet ? "Copy error excerpt" : "Copy historical Dockerfile";
+                    clicked => { View.action("copy-text", BuildInfo.source); }
+                }
+            }
+            Rule { y: parent.height - 1px; background: #283243; }
+        }
+        Rectangle { height: 4px; }
+        list := ListView {
+            min-height: 0px; vertical-stretch: 1;
+            content-width: BuildInfo.wrap ? self.visible-width : max(self.visible-width, measure.preferred-width + 80px);
+            changed content-width => { self.content-x = clamp(self.content-x, self.visible-width - self.content-width, 0px); }
+            for line[i] in BuildInfo.lines: SourceLine { line: line; index: i; available: list.visible-width; }
+        }
+    }
+}
+
+export component BuildSourcePane inherits Rectangle {
+    clip: true; background: Theme.panel;
+    if BuildInfo.notice != "": Notice { message: BuildInfo.notice; }
+    if BuildInfo.notice == "": VerticalLayout {
+        if BuildInfo.source != "": SourceFile { vertical-stretch: 1; min-height: 0px; }
+        if BuildInfo.source == "": Rectangle {
+            vertical-stretch: 1; min-height: 0px; clip: true;
+            HorizontalLayout {
+                x: 0px; y: 0px; width: 100%; height: 100%;
+                padding-left: 13px; padding-right: 13px; spacing: 8px; cross-axis-alignment: center;
+                SmallLabel {
+                    horizontal-stretch: 1;
+                    text: BuildInfo.running ? "Source unavailable while this build is running" : "Source unavailable";
+                    horizontal-alignment: center; wrap: word-wrap;
+                    Tooltip { text: @markdown("\{BuildInfo.warning}"); }
+                }
+                if BuildInfo.platforms.length > 1: Platform { }
+                if !BuildInfo.failed && BuildInfo.error == "": Link { label: "Show logs"; clicked => { View.show-tab("Logs"); } }
+            }
+        }
+        if BuildInfo.failed || BuildInfo.error != "": Rectangle {
+            height: min(max(33px, root.height * 0.32), max(33px, error.preferred-height + 14px));
+            background: Theme.red.with-alpha(0.07);
+            ScrollView {
+                x: 12px; width: parent.width - logs.width - 30px; y: 4px; height: parent.height - 8px;
+                horizontal-scrollbar-policy: always-off;
+                content-width: self.visible-width; content-height: error.preferred-height;
+                error := TextInput {
+                    x: 0px; y: max(0px, (parent.visible-height - self.preferred-height) / 2);
+                    width: parent.visible-width; height: self.preferred-height;
+                    text: (BuildInfo.error == "" ? "Build failed" : BuildInfo.error)
+                        + (BuildInfo.excerpt == "" ? "" : "\n" + BuildInfo.excerpt);
+                    color: Theme.red; font-family: Theme.mono; font-size: 11.5px;
+                    read-only: true; single-line: false; wrap: word-wrap;
+                }
+            }
+            logs := Link {
+                x: parent.width - self.width - 8px; label: "Show logs";
+                clicked => { View.show-tab("Logs"); }
+            }
+        }
+    }
+}

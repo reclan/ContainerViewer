@@ -13,6 +13,8 @@ import { ContextPicker } from "contexts.slint";
 import { Logs, LogState } from "logs.slint";
 import { DiskUsage, DiskState } from "disk.slint";
 export { Theme }
+export { BuildState, BuildRun, StageRow } from "builds.slint";
+export { BuildInfo, BuildField, BuildSegment, BuildLine } from "build-info.slint";
 export { View, Item, Metric, ContextItem, PortLabel } from "state.slint";
 export { LogState, LogEntry, LogSource, LogHit, LogRange, LogRun } from "logs.slint";
 export { DiskState, DiskBucket, DiskEntry } from "disk.slint";
@@ -34,7 +36,8 @@ export component AppWindow inherits Window {
     private property <bool> narrow: root.width < 940px || root.height < 490px || View.compact;
     private property <length> side: root.narrow ? 58px : root.width < 980px ? 172px : 196px;
     private property <length> requested: 230px;
-    private property <length> inspector-height: View.detail == "" ? 0px : View.maximized ? workspace.height : min(requested, workspace.height - 146px, workspace.height < 420px ? workspace.height * 0.55 : 460px);
+    private property <length> build-height: workspace.height * 0.56;
+    private property <length> inspector-height: View.detail == "" ? 0px : View.maximized ? workspace.height : min(View.page == 4 ? build-height : requested, workspace.height - 146px, workspace.height < 420px ? workspace.height * 0.55 : 460px);
     changed background => { Palette.color-scheme = Theme.dark ? ColorScheme.dark : ColorScheme.light; }
     callback copy(string);
     copy-buffer := TextInput { visible: false; read-only: true; }
@@ -42,7 +45,9 @@ export component AppWindow inherits Window {
     // Reclaim keyboard focus when the focused editor is removed from the scene.
     private property <string> scope-id: "\{View.page}/\{View.dialog}/\{View.tab}/\{View.maximized ? 1 : 0}/\{DiskState.stage}";
     changed scope-id => {
-        if View.dialog == "" && DiskState.stage == 0 { shortcuts.focus(); }
+        if View.dialog == "" && DiskState.stage == 0 {
+            if LogState.finding { LogState.open-find(); } else { shortcuts.focus(); }
+        }
     }
     forward-focus: shortcuts;
     shortcuts := FocusScope {
@@ -56,7 +61,7 @@ export component AppWindow inherits Window {
         }
         capture-key-pressed(e) => {
             if View.dialog != "" || DiskState.stage != 0 { return reject; }
-            if View.page == 2 || (View.page == 0 && View.tab == "Logs" && View.detail != "") {
+            if View.page == 2 || (View.tab == "Logs" && View.detail != "") {
                 if e.modifiers.control && e.text == "f" {
                     LogState.open-find();
                     return accept;
@@ -111,7 +116,11 @@ export component AppWindow inherits Window {
                             Rectangle { width: 32px; height: 1px; background: Theme.strong; }
                             drag := TouchArea {
                                 mouse-cursor: ns-resize;
-                                moved => { if self.pressed { root.requested = clamp(root.inspector-height + self.pressed-y - self.mouse-y, 120px, min(460px, workspace.height - 146px)); } }
+                                moved => { if self.pressed { if View.page == 4 {
+                                    root.build-height = clamp(root.inspector-height + self.pressed-y - self.mouse-y, 120px, min(460px, workspace.height - 146px));
+                                } else {
+                                    root.requested = clamp(root.inspector-height + self.pressed-y - self.mouse-y, 120px, min(460px, workspace.height - 146px));
+                                } } }
                                 double-clicked => { View.maximized = true; }
                             }
                         }

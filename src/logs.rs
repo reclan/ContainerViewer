@@ -1,10 +1,10 @@
-//! Aggregated Docker logs. All CLI and file operations run off the window thread.
+//! Container logs and Buildx output. All CLI and file operations run off the window thread.
 mod search;
 
-use crate::{AppWindow, LogEntry, LogSource, LogState, docker};
+use crate::{AppWindow, BuildState, LogEntry, LogSource, LogState, docker};
 use chrono::{DateTime, FixedOffset, Local};
 use regex::Regex;
-use slint::{ComponentHandle, Model, SharedString, VecModel};
+use slint::{ComponentHandle, Model, ModelExt, SharedString, VecModel};
 use std::cell::RefCell;
 use std::collections::{HashMap, HashSet};
 use std::fmt::Write as _;
@@ -199,7 +199,9 @@ pub fn init(ui: &AppWindow) {
         if let Some(ui) = weak.upgrade() {
             let logs = ui.global::<LogState>();
             // Include records hidden by the current stream or text filter too.
-            terminal.hide_history(logs.get_sources().iter(), logs.get_records().iter());
+            if !logs.get_build() {
+                terminal.hide_history(logs.get_sources().iter(), logs.get_records().iter());
+            }
             logs.set_cleared(true);
             clear(&logs);
             logs.set_notice(Default::default());
@@ -281,18 +283,69 @@ pub fn init(ui: &AppWindow) {
     });
 }
 
-pub fn refresh(ui: &AppWindow, containers: &[docker::Container], only_id: &str) {
-    let logs = ui.global::<LogState>();
-    let changed = !logs.get_active() || logs.get_only_id() != only_id;
+fn activate(logs: &LogState<'_>, only_id: &str, build: bool) -> bool {
+    let changed = !logs.get_active() || logs.get_only_id() != only_id || logs.get_build() != build;
     if changed {
         logs.invoke_close_find();
         logs.set_active(true);
+        logs.set_build(build);
         logs.set_only_id(only_id.into());
         logs.set_query(Default::default());
         logs.set_stream_index(0);
         logs.set_paused(false);
         logs.set_notice(Default::default());
     }
+    changed
+}
+
+pub fn activate_build(ui: &AppWindow, reference: &str) -> bool {
+    let logs = ui.global::<LogState>();
+    let changed = activate(&logs, reference, true);
+    if changed {
+        clear(&logs);
+        logs.set_cleared(false);
+    }
+    changed
+}
+
+// One range per step maps the folded viewport into the full snapshot.
+// Search and copy always have access to lines hidden under folded steps.
+pub fn stages(ui: &AppWindow, rows: Arc<[LogEntry]>, longest: SharedString, notice: &str) {
+    let logs = ui.global::<LogState>();
+    logs.invoke_interrupt();
+    let previous = logs.get_rows();
+    let headers = ui.global::<BuildState>().get_stage_rows();
+    let mut ranges = Vec::with_capacity(headers.row_count());
+    let mut visible = 0;
+    for (i, header) in headers.iter().enumerate() {
+        let first = header.first as usize;
+        let end = headers
+            .row_data(i + 1)
+            .map_or(rows.len(), |e| e.first as usize);
+        ranges.push((visible, first));
+        visible += if header.expanded { end - first } else { 1 };
+    }
+    logs.set_longest(longest);
+    logs.set_records(Rc::new(BuildRows(rows.clone())).into());
+    let folded = slint::ModelRc::new(visible.map(move |row| {
+        let row = row as usize;
+        let index = ranges.partition_point(|(base, _)| *base <= row) - 1;
+        let (base, first) = ranges[index];
+        rows[first + (row - base)].clone()
+    }));
+    logs.set_folded(folded);
+    logs.set_rows(if logs.get_find_query().is_empty() {
+        logs.get_folded()
+    } else {
+        logs.get_records()
+    });
+    logs.set_error(notice.into());
+    search::refresh(&logs, previous);
+}
+
+pub fn refresh(ui: &AppWindow, containers: &[docker::Container], only_id: &str) {
+    let logs = ui.global::<LogState>();
+    let changed = activate(&logs, only_id, false);
     let previous: Vec<_> = logs.get_sources().iter().collect();
     let all = changed || previous.iter().all(|c| c.selected);
     let mut containers: Vec<_> = containers
@@ -321,21 +374,23 @@ pub fn deactivate(ui: &AppWindow) {
     if logs.get_active() {
         logs.invoke_close_find();
         logs.set_active(false);
+        logs.set_build(false);
         logs.set_global_tools(false);
         logs.invoke_fetch(true);
     }
 }
 
-fn clear(logs: &LogState<'_>) {
+pub fn clear(logs: &LogState<'_>) {
     logs.invoke_interrupt();
     logs.set_loading(false);
     logs.set_tracking(true);
+    logs.set_folded(Default::default());
     logs.set_rows(Default::default());
+    logs.set_records(Default::default());
     if !logs.get_find_query().is_empty() {
         logs.invoke_scan(-1, 0);
     }
     logs.set_longest(Default::default());
-    logs.set_records(Default::default());
     logs.set_error(Default::default());
 }
 
@@ -352,6 +407,110 @@ fn set_sources(logs: &LogState<'_>, sources: Vec<LogSource>) {
     logs.set_next_sources(logs.get_sources());
 }
 
+// Buildx plain progress already includes step IDs, elapsed times and command
+// output. Keep the text as-is, including indentation and blank lines. Bound
+// row overhead separately from the CLI's byte limit for newline-heavy logs.
+const BUILD_ROW_LIMIT: usize = 250_000;
+
+// The model is immutable. A search worker can borrow the entire snapshot
+// through its Arc without cloning every row on the UI thread per keystroke.
+struct BuildRows(Arc<[LogEntry]>);
+
+impl Model for BuildRows {
+    type Data = LogEntry;
+    fn row_count(&self) -> usize {
+        self.0.len()
+    }
+    fn row_data(&self, row: usize) -> Option<LogEntry> {
+        self.0.get(row).cloned()
+    }
+    fn model_tracker(&self) -> &dyn slint::ModelTracker {
+        &()
+    }
+    fn as_any(&self) -> &dyn std::any::Any {
+        self
+    }
+}
+
+fn build_rows(output: &str) -> (Arc<[LogEntry]>, bool) {
+    let mut lines = output.lines();
+    let rows = lines
+        .by_ref()
+        .take(BUILD_ROW_LIMIT)
+        .map(|message| LogEntry {
+            message: message.into(),
+            ..Default::default()
+        })
+        .collect();
+    (rows, lines.next().is_some())
+}
+
+fn fetch_build(ui: &AppWindow, logs: &LogState<'_>, requests: &Requests) {
+    if logs.get_cleared() {
+        return;
+    }
+    logs.invoke_interrupt();
+    logs.set_loading(true);
+    let reference = logs.get_only_id();
+    let current = requests.revision.clone();
+    let revision = current.load(Ordering::Relaxed);
+    let weak = ui.as_weak();
+    let session = docker::snapshot();
+    requests.submit(move || {
+        let cancelled = || current.load(Ordering::Relaxed) != revision;
+        let result = session
+            .run(|| docker::build_logs_cancellable(&reference, cancelled))
+            .map(|output| {
+                let (rows, limited) = build_rows(&output);
+                let longest = rows
+                    .iter()
+                    .map(|row| &row.message)
+                    .max_by_key(|s| s.chars().count())
+                    .cloned()
+                    .unwrap_or_default();
+                (rows, longest, limited)
+            });
+        if cancelled() {
+            return;
+        }
+        let _ = weak.upgrade_in_event_loop(move |ui| {
+            if current.load(Ordering::Relaxed) != revision {
+                return;
+            }
+            let logs = ui.global::<LogState>();
+            logs.set_loading(false);
+            let (records, longest, notice) = match result {
+                Ok((rows, longest, true)) => (
+                    rows,
+                    longest,
+                    format!(
+                        "Showing and searching only the first {BUILD_ROW_LIMIT} build log lines."
+                    ),
+                ),
+                Ok((rows, longest, false)) => (rows, longest, String::new()),
+                Err(error) => (
+                    Arc::default(),
+                    SharedString::default(),
+                    format!("{error:#}"),
+                ),
+            };
+            logs.set_error(notice.into());
+            let previous = logs.get_rows();
+            if previous
+                .as_any()
+                .downcast_ref::<BuildRows>()
+                .is_some_and(|old| old.0 == records)
+            {
+                return;
+            }
+            logs.set_longest(longest);
+            logs.set_records(Rc::new(BuildRows(records)).into());
+            logs.set_rows(logs.get_records());
+            search::refresh(&logs, previous);
+        });
+    });
+}
+
 fn fetch(ui: &AppWindow, reset: bool, requests: &Requests) {
     let logs = ui.global::<LogState>();
     if reset || !logs.get_active() {
@@ -361,6 +520,12 @@ fn fetch(ui: &AppWindow, reset: bool, requests: &Requests) {
     if !logs.get_active() {
         clear(&logs);
         return;
+    }
+    if logs.get_build() {
+        if reset {
+            clear(&logs);
+        }
+        return fetch_build(ui, &logs, requests);
     }
     if !reset && (logs.get_paused() || !logs.get_tracking()) {
         return;
@@ -464,6 +629,7 @@ fn fetch(ui: &AppWindow, reset: bool, requests: &Requests) {
             let records: Vec<_> = rows
                 .into_iter()
                 .map(|(name, line, stamp, (level, end))| LogEntry {
+                    stage: 0,
                     source: name.into(),
                     stamp: stamp.into(),
                     timestamp: line.timestamp.into(),
@@ -519,7 +685,16 @@ fn export_text(logs: &LogState<'_>) -> String {
     let mut text = String::new();
     let timestamps = logs.get_timestamps();
     let names = logs.get_only_id().is_empty();
-    for row in logs.get_rows().iter() {
+    let rows = if logs.get_build() {
+        logs.get_records()
+    } else {
+        logs.get_rows()
+    };
+    for row in rows.iter() {
+        if logs.get_build() {
+            let _ = writeln!(text, "{}{}", row.prefix, row.message);
+            continue;
+        }
         if timestamps {
             let _ = write!(text, "{} ", row.timestamp);
         }

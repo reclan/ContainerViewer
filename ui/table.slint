@@ -1,3 +1,4 @@
+import { BuildState, BuildPicker, BuildStatus } from "builds.slint";
 import { ListView, ScrollView, Spinner } from "std-widgets.slint";
 import { Theme } from "theme.slint";
 import { View, Item } from "state.slint";
@@ -139,11 +140,11 @@ component Cell inherits Rectangle {
     private property <bool> ports: View.page == 0 && column-index == 3 && item.ports.length > 0;
     private property <string> value: column-index == 0 ? item.name : column-index == 1 ? item.status : column-index == 2 ? item.info :
         column-index == 3 ? item.extra : column-index == 4 ? (pair && item.value != "—" ? item.value + " · " + item.last : item.value) :
-        column-index == 5 ? item.last : item.subtitle;
+        column-index == 5 ? (View.page == 4 ? item.platform : item.last) : item.subtitle;
     private property <bool> mono: column-index == 6 || (column-index == 0 && View.page != 0) ||
-        (column-index == 2 && View.page != 3) || ((column-index == 3 || column-index == 4) && View.page != 4);
+        (column-index == 2 && View.page != 3) || (column-index == 3 || column-index == 4) || (View.page == 4 && column-index == 3);
     private property <bool> right-align: (View.page == 1 && (column-index == 3 || column-index == 1)) ||
-        (View.page == 3 && column-index == 3) || (View.page == 4 && column-index == 5);
+        (View.page == 3 && column-index == 3) || (View.page == 4 && column-index == 3);
     private property <color> ink:
         column-index == 6 || (View.page == 4 && column-index == 5) ? Theme.dim :
         (View.page == 0 && (column-index == 2 || column-index == 3)) || (View.page == 3 && column-index == 4) ? Theme.muted : Theme.text;
@@ -157,12 +158,11 @@ component Cell inherits Rectangle {
     }
     if !root.header: HorizontalLayout {
         padding-left: root.indent ? 22px : 8px; padding-right: 8px; spacing: 2px; cross-axis-alignment: center;
-        if View.page == 4 && root.column-index == 1: Rectangle {
-            width: 11px;
-            Rectangle {
-                x: 0; width: 7px; height: 7px; border-radius: 4px;
-                background: root.item.tone == 1 ? #10b981 : root.item.tone == 2 ? #f59e0b : #ef4444;
-            }
+        if View.page == 4 && root.column-index == 0: BuildStatus { tone: root.item.tone; status: root.item.status; }
+        if View.page == 4 && root.column-index == 4 && root.item.progress >= 0 && root.width > 100px: Rectangle {
+            width: root.width * 0.38; height: 4px; border-radius: 2px; background: Theme.strong;
+            Rectangle { x: 0; width: parent.width * root.item.progress; border-radius: 2px; background: root.item.tone == 1 ? Theme.green : root.item.tone == 2 ? Theme.accent : root.item.tone == 3 ? Theme.red : Theme.dim; }
+            Tooltip { text: @markdown("\{root.item.hint}"); }
         }
         Label {
             text: root.value; font-family: root.mono ? Theme.mono : "Inter";
@@ -170,7 +170,7 @@ component Cell inherits Rectangle {
             horizontal-alignment: root.right-align ? right : left;
             color: root.ink;
             font-weight: root.column-index == 0 && (View.page == 0 || View.page == 3) ? 500 : 400;
-            Tooltip { text: @markdown("\{root.column-index == 0 ? root.item.name + "  \n" + root.item.key : root.show-hint ? root.item.hint : root.value}"); }
+            Tooltip { text: @markdown("\{root.column-index == 0 ? root.item.name + "  \n" + root.item.key : View.page == 4 && root.column-index == 6 ? root.item.key : root.show-hint ? root.item.hint : root.value}"); }
         }
     }
     // Match each hit target to its part of the monospaced string, including at fractional scale.
@@ -209,8 +209,8 @@ component Row inherits Rectangle {
     }
     HorizontalLayout {
         x: 0; y: 0; width: root.columns; height: 100%; cross-axis-alignment: center;
-        // Builds already show their status dot alongside the status text.
-        if View.page == 4: Marker { header: root.header; item: root.item; }
+        if View.page == 4 && root.item.group: Glyph { size: 14px; source: root.item.expanded ? @image-url("icons/chevron-down.svg") : @image-url("icons/chevron-right.svg"); }
+        if View.page == 4 && !root.item.group: Marker { header: root.header; item: root.item; }
         if View.page != 4: RowPrefix { header: root.header; item: root.item; }
         if root.item.group: HorizontalLayout {
             padding-left: 8px; padding-right: 8px; spacing: 6px; cross-axis-alignment: center;
@@ -239,13 +239,13 @@ component Row inherits Rectangle {
             Cell { header: root.header; item: root.item; column-index: 5; width: max(100px, root.columns * 0.14); }
             Cell { header: root.header; item: root.item; column-index: 3; width: max(80px, root.columns * 0.12); }
         }
-        if View.page == 4: HorizontalLayout {
-            Cell { header: root.header; item: root.item; column-index: 6; width: min(206px, root.columns * 0.18); }
+        if View.page == 4 && !root.item.group: HorizontalLayout {
             Cell { header: root.header; item: root.item; column-index: 0; horizontal-stretch: 1; min-width: 0px; }
-            Cell { header: root.header; item: root.item; column-index: 1; width: max(103px, root.columns * 0.15); }
-            Cell { header: root.header; item: root.item; column-index: 3; width: root.columns * 0.12; }
-            Cell { header: root.header; item: root.item; column-index: 4; width: root.columns * 0.11; }
-            Cell { header: root.header; item: root.item; column-index: 5; width: max(85px, root.columns * 0.12); }
+            Cell { header: root.header; item: root.item; column-index: 6; width: 90px; }
+            if root.columns > 780px: Cell { header: root.header; item: root.item; column-index: 2; width: min(150px,root.columns * 0.12); }
+            Cell { header: root.header; item: root.item; column-index: 5; width: max(105px, root.columns * 0.13); }
+            Cell { header: root.header; item: root.item; column-index: 4; width: max(118px, root.columns * 0.14); }
+            Cell { header: root.header; item: root.item; column-index: 3; width: 86px; }
         }
     }
     tools := TouchArea {
@@ -273,7 +273,7 @@ component Row inherits Rectangle {
             MenuItem { title: "Delete…"; enabled: !root.item.running && !root.item.paused && !View.busy && !View.loading && View.error == ""; activated => { View.action("delete",root.item.key); } }
         }
     }
-    if !root.header && !root.containers: ContextMenuArea {
+    if !root.header && !root.containers && !root.item.group: ContextMenuArea {
         x: 0; width: root.columns;
         Menu {
             MenuItem { title: View.page == 4 ? "View logs" : "Inspect"; activated => { View.action(View.page == 4 ? "Logs" : "Inspect",root.item.key); } }
@@ -286,7 +286,7 @@ component Row inherits Rectangle {
             MenuItem { title: "Delete…"; enabled: !View.busy && !View.loading && View.error == "" && !root.item.selection-disabled && (View.page != 3 || root.item.tone == 0); activated => { View.action("delete", root.item.key); } }
         }
     }
-    if !root.header && root.item.group: ContextMenuArea {
+    if !root.header && root.item.group && View.page != 4: ContextMenuArea {
         Menu {
             MenuItem { title: "Toggle group"; activated => { View.action("expand",root.item.key); } }
             MenuItem { title: "Copy name"; activated => { View.action("copy",root.item.name); } }
@@ -335,13 +335,14 @@ export component TelemetryStrip inherits Rectangle {
             if View.metrics.length == 0: Label { text: View.online == 0 ? "Offline" : "Waiting for statistics…"; font-size: 11px; color: Theme.dim; }
         }
         if View.page == 4 && View.selected == 0: HorizontalLayout {
-            spacing: 9px; cross-axis-alignment: center; horizontal-stretch: 0;
-            Label { text: "Build history"; font-size: 11.5px; font-weight: 600; }
-            Label {
-                text: (View.rows.length == View.count ? "" : "\{View.rows.length} of ") +
-                    (View.count == 1 ? "1 build" : "\{View.count} builds");
-                color: Theme.muted; font-size: 11.5px;
+            spacing: 3px; cross-axis-alignment: center;
+            for label[i] in View.filters: FilterTab { label: label + "  " + BuildState.counts[i]; index: i; }
+            Rectangle { horizontal-stretch: 1; }
+            if (root.width > 630px && BuildState.builders.length > 2) || BuildState.builder != "": BuildPicker { choices: BuildState.builders; current <=> BuildState.builder; }
+            if root.width > 630px && BuildState.builders.length == 2 && BuildState.builder == "": Label {
+                text: "Builder   " + BuildState.builders[1]; font-size: 11px; color: Theme.muted; max-width: 140px; horizontal-stretch: 0;
             }
+            BuildPicker { choices: BuildState.platforms; current <=> BuildState.platform; }
         }
         if View.usage-page && View.selected == 0: HorizontalLayout {
             spacing: 9px; cross-axis-alignment: center; horizontal-stretch: 0;
@@ -373,7 +374,7 @@ export component TelemetryStrip inherits Rectangle {
             }
             Tool { icon: @image-url("icons/x.svg"); tip: "Deselect all"; clicked => { View.action("clear",""); } }
         }
-        Rectangle { horizontal-stretch: 1; }
+        if View.page != 4 || View.selected > 0: Rectangle { horizontal-stretch: 1; }
         if View.page == 0: HorizontalLayout {
             spacing: 2px; horizontal-stretch: 0; cross-axis-alignment: center;
             for label[i] in View.filters: FilterTab { label: label; index: i; }
