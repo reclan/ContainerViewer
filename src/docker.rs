@@ -445,7 +445,11 @@ pub fn removable_builds(builds: &[Build]) -> HashMap<&str, &Build> {
 }
 
 pub fn build_logs(ref_id: &str) -> Result<String> {
-    let output = run(
+    build_logs_cancellable(ref_id, || false)
+}
+
+pub fn build_logs_cancellable(ref_id: &str, cancelled: impl Fn() -> bool) -> Result<String> {
+    let output = cli::run_cancellable(
         &[
             "buildx",
             "history",
@@ -456,6 +460,7 @@ pub fn build_logs(ref_id: &str) -> Result<String> {
             build_id(ref_id)?,
         ],
         30,
+        cancelled,
     )?;
     Ok(strip_ansi(&(output.stdout + &output.stderr)))
 }

@@ -167,6 +167,7 @@ pub fn open(ui: &AppWindow, tab: &str) {
     view.set_body(Default::default());
     match (view.get_page(), tab) {
         (0, "Logs" | "Stats") => {}
+        (4, "Logs") => crate::logs::refresh_build(ui, &view.get_detail_key()),
         (0, "Inspect") => load(ui, |_, key, _| {
             let value = docker::inspect("container", key)?;
             Ok(Content::Inspection {
@@ -310,14 +311,6 @@ fn render(page: i32, key: &str, tab: &str) -> Result<String> {
             ]))
         }
         ("build", "Overview") => Ok(build_summary(&docker::inspect(kind, key)?)),
-        ("build", "Logs") => {
-            let text = docker::build_logs(key)?;
-            Ok(if text.is_empty() {
-                "No build output recorded.".into()
-            } else {
-                text
-            })
-        }
         _ => bail!("Unknown {kind} tab."),
     }
 }
