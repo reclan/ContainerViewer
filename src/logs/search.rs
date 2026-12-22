@@ -127,12 +127,27 @@ pub(super) fn init(ui: &AppWindow) {
         logs.set_find_error(Default::default());
         logs.set_limited(false);
         let query = logs.get_find_query();
+        if logs.get_build()
+            && ui.global::<crate::BuildState>().get_structured()
+            && !logs.get_cleared()
+        {
+            logs.set_rows(if query.is_empty() {
+                logs.get_folded()
+            } else {
+                logs.get_records()
+            });
+        }
         logs.set_scanning(!query.is_empty());
         if query.is_empty() {
             return;
         }
         let regex = logs.get_regex();
-        let rows: Vec<_> = logs.get_rows().iter().collect();
+        let model = logs.get_rows();
+        let rows = model
+            .as_any()
+            .downcast_ref::<super::BuildRows>()
+            .map(|build| build.0.clone())
+            .unwrap_or_else(|| model.iter().collect());
         let current = jobs.revision.clone();
         let revision = current.load(Ordering::Relaxed);
         let weak = ui.as_weak();
@@ -175,7 +190,13 @@ pub(super) fn refresh(logs: &LogState<'_>, previous: ModelRc<LogEntry>) {
         .row_data(logs.get_hit() as usize)
         .and_then(|hit| {
             let entry = previous.row_data(hit.row as usize)?;
-            let row = logs.get_rows().iter().position(|line| line == entry)?;
+            let rows = logs.get_rows();
+            // Repeated Buildx output has no per-line timestamps. Prefer the
+            // original occurrence when the refreshed build only grew.
+            if logs.get_build() && rows.row_data(hit.row as usize).as_ref() == Some(&entry) {
+                return Some((hit.row, hit.start));
+            }
+            let row = rows.iter().position(|line| line == entry)?;
             Some((row as i32, hit.start))
         });
     let (row, start) = anchor.unwrap_or((-1, 0));
@@ -191,6 +212,25 @@ mod tests {
             message: message.into(),
             ..Default::default()
         }
+    }
+
+    #[test]
+    fn finds_build_steps_and_indented_output_after_blank_lines() {
+        let (rows, limited) = super::super::build_rows(
+            "#1 [build 1/2] RUN echo Тест\r\n\n  тест + ТЕСТ\n#1 CACHED\n#2 exporting layers",
+        );
+        assert!(!limited);
+        assert_eq!(rows.len(), 5);
+        assert_eq!(rows[1].message, "");
+        assert_eq!(rows[2].message, "  тест + ТЕСТ");
+        let hits = matches(&rows, "тест", false, || false).unwrap().hits;
+        assert_eq!(hits.len(), 3);
+        assert_eq!((hits[1].row, hits[1].start, hits[1].end), (2, 2, 10));
+        let hits = matches(&rows, r"^#\d+ (cached|exporting)", true, || false)
+            .unwrap()
+            .hits;
+        assert_eq!(hits.iter().map(|h| h.row).collect::<Vec<_>>(), [3, 4]);
+        assert!(super::super::build_rows("").0.is_empty());
     }
 
     #[test]

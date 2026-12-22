@@ -104,7 +104,13 @@ case "$1 $2" in
         case "$3" in
             ls) printf '%s\n' '{"ref":"default/node/abc123","name":"app","status":"Completed","total_steps":4,"cached_steps":2}' ;;
             inspect) printf '%s\n' '{"Ref":"abc123","Status":"completed"}' ;;
-            logs) printf '\033[32mfinished\033[0m\n' >&2 ;;
+            logs)
+                if [ "$5" = rawjson ]; then
+                    printf '%s\n' '{"vertexes":[{"digest":"v","name":"[build 1/1] RUN test","cached":true}]}' >&2
+                else
+                    printf '\033[32mfinished\033[0m\n' >&2
+                fi ;;
+            export) exit 2 ;;
             rm) printf 'done\n' ;;
             *) exit 2 ;;
         esac ;;
@@ -576,6 +582,34 @@ fn buildx_history_commands() {
         invocation(&[
             "buildx", "history", "inspect", "--format", "json", "--", "abc123",
         ]);
+        let steps = docker::build_steps::read(
+            record,
+            false,
+            true,
+            || false,
+            |_| panic!("no live snapshots"),
+        )
+        .unwrap();
+        assert_eq!(steps.cached, 1);
+        invocation(&[
+            "buildx",
+            "history",
+            "logs",
+            "--progress",
+            "rawjson",
+            "--",
+            "abc123",
+        ]);
+        // Older builders may allow inspect but not history export.
+        let details = docker::build_details::build_details(reference, "", || false).unwrap();
+        assert_eq!(details.meta.status, "completed");
+        assert!(details.source.is_none() && !details.warning.is_empty());
+        invocation(&[
+            "buildx", "history", "inspect", "--format", "json", "--", "abc123", "buildx",
+            "history", "export", "--", "abc123",
+        ]);
+        assert!(docker::build_logs_cancellable(reference, || true).is_err());
+        assert!(!std::path::Path::new("argv").exists());
         assert_eq!(docker::build_logs(reference).unwrap(), "finished\n");
         invocation(&[
             "buildx",

@@ -17,6 +17,7 @@ pub struct Data {
     pub images: Vec<Image>,
     pub volumes: Vec<Volume>,
     pub builds: Vec<Build>,
+    pub workspace: crate::builds::Workspace,
     pub stats: HashMap<String, Stats>,
     pub selected: HashSet<String>,
     pub collapsed: HashSet<String>,
@@ -132,8 +133,8 @@ fn calendar_date(timestamp: &str) -> String {
         .unwrap_or_else(|_| "—".into())
 }
 
-fn cache_percent(build: &Build) -> Option<f64> {
-    (build.total_steps != 0).then(|| 100.0 * build.cached_steps as f64 / build.total_steps as f64)
+pub fn cache_percent(cached: usize, total: usize) -> Option<f64> {
+    (total > 0 && cached <= total).then(|| 100.0 * cached as f64 / total as f64)
 }
 
 fn build_time(seconds: i64) -> String {
@@ -144,16 +145,39 @@ fn build_time(seconds: i64) -> String {
     }
 }
 
-fn duration(b: &Build) -> i64 {
-    let Ok(start) = DateTime::parse_from_rfc3339(&b.created) else {
-        return 0;
+pub fn duration(b: &Build, meta: Option<&build_details::BuildMeta>) -> Option<f64> {
+    if !crate::builds::active(b)
+        && let Some(ns) = meta.and_then(|m| m.duration_ns)
+    {
+        return Some(ns as f64 / 1e9);
+    }
+    let start = DateTime::parse_from_rfc3339(&b.created).ok()?;
+    let end = if crate::builds::active(b) {
+        Utc::now()
+    } else {
+        DateTime::parse_from_rfc3339(&b.completed).ok()?.to_utc()
     };
-    let end = DateTime::parse_from_rfc3339(&b.completed)
-        .map(|v| v.to_utc())
-        .unwrap_or_else(|_| Utc::now());
-    (end - start.to_utc()).num_seconds().max(0)
+    let ms = (end - start.to_utc()).num_milliseconds();
+    (ms >= 0).then_some(ms as f64 / 1000.)
 }
-
+pub fn time_label(t: Option<f64>) -> String {
+    match t {
+        None => "—".into(),
+        Some(t) if t < 60. => format!("{t:.1}s"),
+        Some(t) => build_time(t.round() as i64),
+    }
+}
+pub fn build_tone(b: &Build) -> i32 {
+    status_tone(&b.status)
+}
+pub fn status_tone(status: &str) -> i32 {
+    match status.to_ascii_lowercase().as_str() {
+        "completed" | "succeeded" => 1,
+        "running" => 2,
+        "failed" | "error" => 3,
+        _ => 0,
+    }
+}
 pub fn short(s: &str) -> String {
     s.strip_prefix("sha256:")
         .unwrap_or(s)
@@ -292,15 +316,15 @@ pub fn page_config(view: &View<'_>) {
         ),
         4 => (
             &[
-                "Target",
+                "Name / Target",
                 "Status",
                 "Builder",
-                "Duration",
-                "Cache",
-                "Completed",
+                "Time",
+                "Steps",
+                "Platform",
                 "Build ID",
             ],
-            &["All", "Succeeded", "Failed", "Running"],
+            &["All", "Active", "Failed", "Succeeded"],
         ),
         _ => (&[], &[]),
     };
@@ -666,49 +690,105 @@ impl Data {
             }
         } else if page == 4 {
             let removable = removable_builds(&self.builds);
+            let panel = ui.global::<crate::BuildState>();
+            self.workspace.filters(ui, &self.builds);
+            let arch = panel.get_platform();
+            let builder = panel.get_builder();
+            let mut counts = [0; 4];
             for b in &self.builds {
-                let tone = match b.status.to_lowercase().as_str() {
-                    "completed" | "succeeded" => 1,
-                    "running" => 2,
-                    _ => 3,
+                let tone = build_tone(b);
+                let meta = self.workspace.metadata(b);
+                let platforms = meta.map(|m| m.platforms.as_slice()).unwrap_or_default();
+                let platform = if platforms.is_empty() {
+                    "—".into()
+                } else {
+                    platforms.join(", ")
                 };
-                let status = if tone == 1 { "Succeeded" } else { &b.status };
-                let cache = cache_percent(b);
-                if !(match filter {
-                    1 => tone == 1,
-                    2 => tone == 3,
-                    3 => tone == 2,
-                    _ => true,
-                }) || !matches(&query, &[&b.name, &b.ref_id, &b.status, status])
+                let name = b.ref_id.split_once('/').map_or("—", |p| p.0);
+                let target = meta.map_or("", |m| m.target.as_str());
+                let group = match tone {
+                    1 => 3,
+                    2 => 1,
+                    3 => 2,
+                    _ => 0,
+                };
+                if (!builder.is_empty() && name != builder.as_str())
+                    || (!arch.is_empty() && !platforms.iter().any(|p| p == arch.as_str()))
+                    || !matches(
+                        &query,
+                        &[
+                            &b.name,
+                            &b.ref_id,
+                            &b.status,
+                            &platform,
+                            target,
+                            if tone == 1 { "Succeeded" } else { "" },
+                        ],
+                    )
                 {
                     continue;
                 }
+                counts[0] += 1;
+                if group != 0 {
+                    counts[group] += 1;
+                }
+                if filter != 0 && filter != group as i32 {
+                    continue;
+                }
+                let (done, total, cached) = self.workspace.counts(b);
+                let elapsed = duration(b, meta);
+                let progress = if total > 0 {
+                    (done as f64 / total as f64).min(1.)
+                } else {
+                    -1.
+                };
+                let title = if !target.is_empty() && !b.name.ends_with(&format!("({target})")) {
+                    format!("{} ({target})", b.name)
+                } else {
+                    b.name.clone()
+                };
                 add(
                     Item {
                         key: b.ref_id.as_str().into(),
-                        selection_disabled: !removable.contains_key(b.ref_id.as_str()),
-                        name: b.name.as_str().into(),
-                        subtitle: b.ref_id.rsplit('/').next().unwrap_or("").into(),
-                        status: status.into(),
+                        selection_disabled: self.workspace.ambiguous.contains(&b.ref_id)
+                            || !removable.contains_key(b.ref_id.as_str()),
+                        name: title.into(),
+                        subtitle: b
+                            .ref_id
+                            .rsplit('/')
+                            .next()
+                            .unwrap_or("")
+                            .chars()
+                            .take(8)
+                            .collect::<String>()
+                            .into(),
+                        status: b.status.as_str().into(),
                         tone,
-                        info: b.ref_id.split('/').next().unwrap_or("").into(),
-                        extra: build_time(duration(b)).into(),
-                        value: cache
-                            .map(|p| format!("{p:.0}%"))
-                            .unwrap_or_else(|| "—".into())
-                            .into(),
-                        hint: format!("{} of {} steps cached", b.cached_steps, b.total_steps)
-                            .into(),
-                        last: age(&b.completed, " ago").into(),
+                        info: name.into(),
+                        extra: time_label(elapsed).into(),
+                        value: if total == 0 {
+                            "—".into()
+                        } else {
+                            format!("{done}/{total}").into()
+                        },
+                        progress: progress as f32,
+                        hint: format!(
+                            "{done} completed · {cached} cached · {} · {}",
+                            b.status,
+                            age(&b.created, " ago")
+                        )
+                        .into(),
+                        platform: platform.into(),
                         ..Default::default()
                     },
                     if sort == 4 {
-                        cache.unwrap_or(-1.0)
+                        progress
                     } else {
-                        numeric(sort, duration(b) as u64, b.cached_steps, &b.completed)
+                        elapsed.unwrap_or(-1.)
                     },
                 );
             }
+            panel.set_counts(model(counts.to_vec()));
         }
         if sort >= 0 {
             let desc = view.get_desc();
@@ -718,11 +798,37 @@ impl Data {
                     1 => a.status.cmp(&b.status),
                     2 => a.info.cmp(&b.info),
                     6 => a.subtitle.cmp(&b.subtitle),
+                    5 if page == 4 => a.platform.cmp(&b.platform),
                     4 if page == 3 => a.value.cmp(&b.value),
                     _ => order[a.key.as_str()].total_cmp(&order[b.key.as_str()]),
                 };
                 if desc { ordering.reverse() } else { ordering }
             });
+        }
+        if page == 4 {
+            let (live, past): (Vec<_>, Vec<_>) = rows.into_iter().partition(|r| r.tone == 2);
+            rows = Vec::new();
+            for (key, title, items) in [
+                ("build:active", "Active builds", live),
+                ("build:history", "Build history", past),
+            ] {
+                if items.is_empty() {
+                    continue;
+                }
+                let expanded = !self.collapsed.contains(key);
+                rows.push(Item {
+                    key: key.into(),
+                    name: title.into(),
+                    subtitle: items.len().to_string().into(),
+                    group: true,
+                    expanded,
+                    selection_disabled: true,
+                    ..Default::default()
+                });
+                if expanded {
+                    rows.extend(items);
+                }
+            }
         }
         self.update_selection(&mut rows);
         view.set_selectable_count(self.selectable.len() as i32);
@@ -1086,15 +1192,9 @@ mod tests {
         assert_eq!(calendar_date("unknown"), "—");
         assert_eq!(build_time(78), "1m 18s");
         assert_eq!(build_time(28), "28s");
-        assert_eq!(cache_percent(&Build::default()), None);
-        assert_eq!(
-            cache_percent(&Build {
-                cached_steps: 3,
-                total_steps: 4,
-                ..Default::default()
-            }),
-            Some(75.0)
-        );
+        assert_eq!(cache_percent(0, 0), None);
+        assert_eq!(cache_percent(4, 3), None);
+        assert_eq!(cache_percent(3, 4), Some(75.0));
     }
 
     #[test]

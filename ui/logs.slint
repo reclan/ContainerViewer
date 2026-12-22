@@ -1,3 +1,4 @@
+import { BuildState, StageRow } from "builds.slint";
 import { ListView, ScrollView } from "std-widgets.slint";
 import { Theme } from "theme.slint";
 import { View } from "state.slint";
@@ -9,12 +10,13 @@ export struct LogHit { row: int, start: int, end: int, run: int }
 export struct LogRun { start: int, end: int }
 export struct LogRange { first: int, count: int, raw: bool }
 export struct LogSource { id: string, name: string, selected: bool }
-export struct LogEntry { timestamp: string, stamp: string, source: string, stream: string, level: string, prefix: string, message: string }
+export struct LogEntry { stage: int, timestamp: string, stamp: string, source: string, stream: string, level: string, prefix: string, message: string }
 
 export global LogState {
     in-out property <[LogSource]> sources;
     in-out property <[LogSource]> next-sources;
     in-out property <[LogEntry]> records;
+    in-out property <[LogEntry]> folded;
     in-out property <[LogEntry]> rows;
     in-out property <string> only-id;
     in-out property <string> query;
@@ -27,6 +29,7 @@ export global LogState {
     in-out property <string> error;
     in-out property <string> notice;
     in-out property <bool> active;
+    in-out property <bool> build;
     in-out property <bool> tools;
     in-out property <bool> global-tools;
     out property <bool> filtered: query != "" || stream-index > 0 || time-index > 0
@@ -351,17 +354,45 @@ component LogRow inherits Rectangle {
     }
     private property <LogRange> span: row-index < LogState.ranges.length ? LogState.ranges[row-index]
         : {first: 0, count: 0, raw: false};
-    background: active ? #22252b : transparent;
+    private property <bool> staged: LogState.build && BuildState.structured;
+    private property <bool> header: staged && entry.stage > 0;
+    private property <StageRow> step: BuildState.stage-rows[entry.stage - 1];
+    private property <length> bar: header && available >= 680px ? 155px : 0px;
+    private property <length> right-space: header ? bar + 80px : staged && entry.stamp != "" ? 60px : 12px;
+    background: active ? #22252b : header ? step.failed ? #391f28 : #1a222d : transparent;
     in property <LogEntry> entry;
     in property <length> available;
-    private property <length> stamp-width: LogState.timestamps ? 94px : 0px;
+    private property <length> stamp-width: !LogState.build && LogState.timestamps ? 94px : 0px;
     private property <length> name-width: LogState.only-id == "" ? min(140px, available * 0.21) : 0px;
-    private property <length> prefix: 12px + stamp-width + 48px + name-width;
+    private property <length> prefix: staged ? (header ? 30px : 42px) : LogState.build ? 12px : 12px + stamp-width + 48px + name-width;
     private property <string> level: span.raw ? "" : entry.level;
     x: 0px;
-    width: LogState.wrap ? available : max(available, prefix + 12px + detail.preferred-width);
-    height: max(17.25px, detail.preferred-height + 1px);
-    if LogState.timestamps: Text {
+    width: LogState.wrap ? available : max(available, prefix + right-space + detail.preferred-width);
+    height: max(17.25px, detail.preferred-height + (header ? 9px : 1px));
+    if root.header: Rectangle {
+        x: 5px; width: 22px; height: parent.height;
+        if root.step.children: Image {
+            width: 14px; height: 14px; colorize: #9cadc2;
+            source: root.step.expanded || LogState.find-query != "" ? @image-url("icons/chevron-down.svg") : @image-url("icons/chevron-right.svg");
+        }
+        if !root.step.children: Rectangle { width: 5px; height: 5px; border-radius: 3px; background: root.step.failed ? #ff9292 : #7595b7; }
+    }
+    if (root.header && !root.span.raw) || (root.staged && root.entry.stamp != ""): Text {
+        x: parent.width - root.right-space; width: root.right-space - root.bar - 10px; height: 23px; y: 0px;
+        text: root.header ? root.step.time : root.entry.stamp;
+        font-family: Theme.mono; font-size: 11px; horizontal-alignment: right; vertical-alignment: center;
+        color: !root.header ? #8d9aab : root.step.failed ? #ff9898 : root.step.cached ? #73afff : #bdccde;
+    }
+    if root.bar > 0px: Rectangle {
+        x: parent.width - root.bar; width: root.bar - 12px; height: 4px; y: 10px;
+        border-radius: 2px; background: #303a48;
+        if root.step.start >= 0: Rectangle {
+            x: min(parent.width - 2px, parent.width * root.step.start * BuildState.scale);
+            width: root.step.running ? parent.width - self.x : min(parent.width - self.x, max(2px, parent.width * root.step.span * BuildState.scale));
+            border-radius: 2px; background: root.step.failed ? #ff7777 : root.step.span > 0.25 ? #b49aff : #569dff;
+        }
+    }
+    if !LogState.build && LogState.timestamps: Text {
         x: 12px; y: 0px;
         width: root.stamp-width;
         text: root.entry.stamp;
@@ -369,7 +400,7 @@ component LogRow inherits Rectangle {
         color: #6b7280;
         font-family: Theme.mono; font-size: 11.5px;
     }
-    Text {
+    if !LogState.build: Text {
         x: 12px + root.stamp-width; y: 0px; width: 48px;
         text: root.level != "" ? root.level : root.entry.stream;
         Tooltip { text: @markdown("\{root.entry.stream}"); }
@@ -388,14 +419,15 @@ component LogRow inherits Rectangle {
         font-family: Theme.mono; font-size: 11.5px;
     }
     detail := TextInput {
-        x: root.prefix; y: 0px;
-        width: root.width - self.x - 12px;
+        x: root.prefix; y: root.header ? 4px : 0px;
+        width: root.width - self.x - root.right-space;
         height: self.preferred-height;
         single-line: false;
         read-only: true;
         text: root.span.raw ? root.entry.prefix + root.entry.message : root.entry.message;
         wrap: LogState.wrap ? word-wrap : no-wrap;
-        color: #d8dee9;
+        color: root.header ? #e7edf5 : root.staged && root.entry.stream == "error" ? #ff9898 :
+            root.staged && root.entry.stream == "warning" ? #efbb7b : #d8dee9;
         font-family: Theme.mono; font-size: 11.5px;
     }
     // Reuse Slint's UTF-8 selection layout so wrapped lines, tabs and fallback
@@ -433,6 +465,10 @@ component LogRow inherits Rectangle {
             }
         }
     }
+    if root.header && root.step.children && LogState.find-query == "": TouchArea {
+        mouse-cursor: pointer;
+        clicked => { BuildState.toggle(root.step.id); }
+    }
 }
 
 component Divider inherits Rectangle {
@@ -446,7 +482,7 @@ export component Logs inherits Rectangle {
     private property <bool> wide: self.width >= (View.page == 2 ? 910px : 745px);
     private property <bool> narrow: self.width < 780px && View.page == 2;
     private property <bool> stacked: self.width < 650px;
-    private property <bool> toolbar: View.page == 2 ? LogState.global-tools : LogState.tools;
+    private property <bool> toolbar: View.page == 2 ? LogState.global-tools : !LogState.build && LogState.tools;
     private property <int> focus-serial: View.focus-serial;
     changed focus-serial => { if View.page == 2 { LogState.global-tools = true; } }
     private property <string> status: LogState.paused ? "Paused" : View.interval == 0 ? "Manual" : !root.playing ? "Paused"
@@ -456,6 +492,15 @@ export component Logs inherits Rectangle {
     background: Theme.dark ? #0d1015 : #12161e;
     private property <bool> compact: self.height < 320px;
 
+    // Wait for the inspector split and the virtual list to finish layout.
+    Timer {
+        running: LogState.build && BuildState.structured && BuildState.jump-row >= 0;
+        interval: 16ms;
+        triggered => {
+            list.ensure-row-visible(BuildState.jump-row, instant);
+            BuildState.jump-row = -1;
+        }
+    }
     private property <int> scroll-find: LogState.scroll-find;
     changed scroll-find => { root.align-feed(); }
     private property <bool> finding: LogState.finding;
@@ -463,7 +508,7 @@ export component Logs inherits Rectangle {
     function align-feed() {
         if LogState.hits.length > 0 {
             list.ensure-row-visible(LogState.hits[LogState.hit].row, instant);
-        } else if LogState.tracking && !LogState.scanning { root.end(); }
+        } else if !LogState.build && LogState.tracking && !LogState.scanning { root.end(); }
     }
     function end() {
         LogState.tracking = true;
@@ -479,6 +524,32 @@ export component Logs inherits Rectangle {
     }
 
     VerticalLayout {
+        if LogState.build: Rectangle {
+            height: 29px; background: Theme.toolbar;
+            HorizontalLayout {
+                padding-left: 8px; padding-right: BuildState.structured && root.width > 750px ? 60px : 12px; spacing: 4px; cross-axis-alignment: center;
+                LogButton { label: "Stages"; width: 64px; checked: BuildState.structured; enabled: BuildState.available && !LogState.cleared;
+                    hint: BuildState.available ? "Group output by build step" : "This record has no structured progress";
+                    clicked => { BuildState.mode(true); } }
+                LogButton { label: "Plain text"; width: 76px; checked: !BuildState.structured; enabled: !LogState.cleared;
+                    clicked => { if BuildState.structured { BuildState.mode(false); } } }
+                Rectangle { horizontal-stretch: 1; }
+                if BuildState.structured && !LogState.cleared: LogButton {
+                    label: LogState.find-query != "" ? "Searching all steps" : BuildState.expanded ? "Collapse all" : "Expand all";
+                    width: LogState.find-query != "" ? 136px : 94px;
+                    enabled: LogState.find-query == "";
+                    clicked => { BuildState.toggle(""); }
+                }
+                if BuildState.structured && root.width > 750px && !LogState.cleared: HorizontalLayout {
+                    width: 144px; spacing: 5px;
+                    for tick[i] in ["0s", BuildState.halfway, BuildState.elapsed]: Text {
+                        text: tick; color: Theme.muted; font-family: Theme.mono; font-size: 10.5px;
+                        horizontal-alignment: i == 0 ? left : i == 1 ? center : right;
+                        vertical-alignment: center;
+                    }
+                }
+            }
+        }
         if root.toolbar: Rectangle {
             height: root.stacked ? 53px : View.page == 2 ? 34px : 30px;
             background: Theme.toolbar;
@@ -594,7 +665,7 @@ export component Logs inherits Rectangle {
                 font-family: Theme.mono; font-size: 11.5px;
             }
             list := ListView {
-                private property <length> gutter: 72px + (LogState.timestamps ? 94px : 0px)
+                private property <length> gutter: LogState.build && BuildState.structured ? (self.visible-width >= 680px ? 265px : 110px) : LogState.build ? 24px : 72px + (LogState.timestamps ? 94px : 0px)
                     + (LogState.only-id == "" ? min(140px, self.visible-width * 0.21) : 0px);
                 content-width: LogState.wrap ? self.visible-width : max(self.visible-width, gutter + measure.preferred-width);
                 changed content-width => {
@@ -607,7 +678,7 @@ export component Logs inherits Rectangle {
                 scrolled => {
                     if self.content-height + self.content-y <= self.visible-height + 10px {
                         LogState.tracking = true;
-                    } else if LogState.tracking {
+                    } else if !LogState.build && LogState.tracking {
                         LogState.tracking = false;
                         LogState.interrupt();
                     }
@@ -648,7 +719,7 @@ export component Logs inherits Rectangle {
                 width: rail.flat ? 26px : 118px; terminal: true; checked: true;
                 icon: @image-url("icons/rotate-cw.svg");
                 label: rail.flat ? "" : "Restore history"; hint: "Restore history";
-                clicked => { LogState.fetch(true); }
+                clicked => { if LogState.build { BuildState.restore(); } else { LogState.fetch(true); } }
             }
             rail := ToolSurface {
                 private property <bool> flat: parent.height < 126px;
@@ -669,12 +740,12 @@ export component Logs inherits Rectangle {
                     clicked => { options.show(); }
                     options := PopupWindow {
                         x: -188px; y: rail.flat ? -70px : 0px;
-                        width: 182px; height: 68px;
+                        width: 182px; height: LogState.build ? 40px : 68px;
                         close-policy: close-on-click-outside;
                         ToolSurface {
                             VerticalLayout {
                                 padding: 6px;
-                                DisplayOption {
+                                if !LogState.build: DisplayOption {
                                     label: "Show timestamps";
                                     checked: LogState.timestamps;
                                     clicked => { LogState.timestamps = !LogState.timestamps; root.align-feed(); }
@@ -691,7 +762,7 @@ export component Logs inherits Rectangle {
                 ToolButton {
                     x: rail.flat ? 58px : 2px; y: rail.flat ? 2px : 58px;
                     icon: @image-url("icons/copy.svg");
-                    tip: self.success ? "Copied to clipboard" : "Copy filtered logs";
+                    tip: self.success ? "Copied to clipboard" : LogState.build ? "Copy build logs" : "Copy filtered logs";
                     success: LogState.notice == "Copied to clipboard";
                     enabled: root.has-lines;
                     clicked => {
@@ -718,7 +789,10 @@ export component Logs inherits Rectangle {
                 y: list.y; height: list.height; x: 0px; width: list.width;
                 horizontal-alignment: center; vertical-alignment: center;
                 font-size: 12px; color: #b6c6dc;
-                text: LogState.sources.length == 0 ? "No containers available"
+                text: LogState.build ? (LogState.loading ? "Loading logs…"
+                        : LogState.error != "" ? "Could not read build logs"
+                        : LogState.cleared ? "Terminal cleared" : "No build output recorded.")
+                    : LogState.sources.length == 0 ? "No containers available"
                     : LogState.selection-count == 0 ? "Select a container to see its logs"
                     : LogState.loading ? "Loading logs…"
                     : LogState.error != "" ? "Could not read logs"

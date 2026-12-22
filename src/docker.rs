@@ -1,5 +1,7 @@
 //! Synchronous Docker Engine operations. Invoke from a worker, never the UI thread.
 mod actions;
+pub mod build_details;
+pub mod build_steps;
 mod cli;
 mod context;
 mod disk;
@@ -400,23 +402,24 @@ pub fn builds() -> Result<Vec<Build>> {
         &["buildx", "history", "ls", "--format", "json", "--no-trunc"],
         30,
     )?;
-    Ok(data
-        .iter()
-        .map(|row| Build {
-            ref_id: row.text("ref"),
-            name: if row.s("name").is_empty() {
-                row.text("ref")
-            } else {
-                row.text("name")
-            },
-            status: row.text("status"),
-            created: iso(row.s("created_at")),
-            completed: iso(row.s("completed_at")),
-            total_steps: row.count("total_steps"),
-            completed_steps: row.count("completed_steps"),
-            cached_steps: row.count("cached_steps"),
-        })
-        .collect())
+    Ok(data.iter().map(build_from_row).collect())
+}
+
+fn build_from_row(row: &Value) -> Build {
+    Build {
+        ref_id: row.text("ref"),
+        name: if row.s("name").is_empty() {
+            row.text("ref")
+        } else {
+            row.text("name")
+        },
+        status: row.text("status"),
+        created: iso(row.s("created_at")),
+        completed: iso(row.s("completed_at")),
+        total_steps: row.count("total_steps"),
+        completed_steps: row.count("completed_steps"),
+        cached_steps: row.count("cached_steps"),
+    }
 }
 
 // Buildx lists builder/node/id but history rm addresses a record by its last
@@ -445,7 +448,11 @@ pub fn removable_builds(builds: &[Build]) -> HashMap<&str, &Build> {
 }
 
 pub fn build_logs(ref_id: &str) -> Result<String> {
-    let output = run(
+    build_logs_cancellable(ref_id, || false)
+}
+
+pub fn build_logs_cancellable(ref_id: &str, cancelled: impl Fn() -> bool) -> Result<String> {
+    let output = cli::run_cancellable(
         &[
             "buildx",
             "history",
@@ -456,6 +463,7 @@ pub fn build_logs(ref_id: &str) -> Result<String> {
             build_id(ref_id)?,
         ],
         30,
+        cancelled,
     )?;
     Ok(strip_ansi(&(output.stdout + &output.stderr)))
 }
