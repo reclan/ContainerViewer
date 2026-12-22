@@ -811,8 +811,10 @@ name = "container-viewer"
 version = "0.1.6"
 dependencies = [
  "anyhow",
+ "base64",
  "blocking",
  "chrono",
+ "flate2",
  "fontique",
  "regex",
  "rfd",
@@ -822,6 +824,7 @@ dependencies = [
  "shell-words",
  "slint",
  "slint-build",
+ "tar",
  "tempfile",
  "wait-timeout",
 ]
