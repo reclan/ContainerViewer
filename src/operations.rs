@@ -28,7 +28,12 @@ pub fn close_detail(ui: &AppWindow) {
 pub fn tab(ui: &AppWindow, state: &State, tab: &str) {
     let view = ui.global::<View>();
     details::open(ui, tab);
-    if view.get_page() == 0 && tab == "Logs" {
+    if view.get_page() == 4 {
+        if tab != "Logs" {
+            logs::deactivate(ui);
+        }
+        crate::builds::tab(ui, state);
+    } else if view.get_page() == 0 && tab == "Logs" {
         logs::refresh(
             ui,
             &state.borrow().containers,
@@ -45,6 +50,9 @@ pub fn tab(ui: &AppWindow, state: &State, tab: &str) {
 
 fn open(ui: &AppWindow, state: &State, key: &str, action: &str) {
     let view = ui.global::<View>();
+    if view.get_page() == 4 {
+        return crate::builds::open(ui, state, key, action);
+    }
     let Some(item) = view.get_rows().iter().find(|r| r.key == key) else {
         return;
     };
@@ -54,7 +62,6 @@ fn open(ui: &AppWindow, state: &State, key: &str, action: &str) {
         ],
         1 => &["Overview", "Inspect", "Layers", "Containers"],
         3 => &["Overview", "Inspect", "Containers"],
-        4 => &["Overview", "Logs", "Inspect"],
         _ => return,
     };
     view.set_detail(item.name);
@@ -91,7 +98,13 @@ pub fn handle(ui: &AppWindow, state: &State, action: &str, key: &str) {
     }
     let page = v.get_page();
     match action {
-        "back" => close_detail(ui),
+        "back" => {
+            close_detail(ui);
+            if page == 4 {
+                crate::builds::back(ui, state);
+            }
+        }
+        "related" if page == 4 => crate::builds::open(ui, state, key, action),
         "open" | "Inspect" | "Logs" | "Exec" | "Stats" => open(ui, state, key, action),
         "select" | "clear" | "expand" => {
             let mut d = state.borrow_mut();
@@ -152,8 +165,8 @@ pub fn handle(ui: &AppWindow, state: &State, action: &str, key: &str) {
             details::browse(ui, parent, true);
         }
         "terminal" if !v.get_busy() => details::terminal(ui, key),
-        "copy" | "copy-id" => {
-            let text = if action == "copy" {
+        "copy" | "copy-text" | "copy-id" => {
+            let text = if action != "copy-id" {
                 key.to_string()
             } else {
                 v.get_detail_key().to_string()
@@ -366,6 +379,9 @@ pub fn handle(ui: &AppWindow, state: &State, action: &str, key: &str) {
                 return;
             }
             if page == 4 {
+                if ids.iter().any(|id| d.workspace.ambiguous.contains(id)) {
+                    return notice(ui, "Cannot delete an ambiguous build ID.", true);
+                }
                 match build_targets(ids.iter().map(String::as_str), &d.builds) {
                     Ok(builds) => dialog(
                         ui,
@@ -625,6 +641,9 @@ fn run(
                 drop(data);
                 if result.is_ok() && target.lines().any(|id| v.get_detail_key() == id) {
                     close_detail(ui);
+                    if v.get_page() == 4 {
+                        crate::builds::back(ui, &state);
+                    }
                 }
             }
         }
@@ -741,6 +760,16 @@ pub fn submit(ui: &AppWindow, state: &State) {
                     docker::remove_checked_volume(&previous[name])
                 })
             })
+        }
+        "delete"
+            if page == 4
+                && target
+                    .lines()
+                    .any(|id| state.borrow().workspace.ambiguous.contains(id)) =>
+        {
+            v.set_reason(
+                "Another builder node has the same build ID. Cannot delete this record.".into(),
+            );
         }
         "delete" if page == 4 => run(ui, state, &kind, move || {
             // Recheck the whole batch before deleting the first history record.

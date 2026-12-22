@@ -1,10 +1,10 @@
 //! Container logs and Buildx output. All CLI and file operations run off the window thread.
 mod search;
 
-use crate::{AppWindow, LogEntry, LogSource, LogState, docker};
+use crate::{AppWindow, BuildState, LogEntry, LogSource, LogState, docker};
 use chrono::{DateTime, FixedOffset, Local};
 use regex::Regex;
-use slint::{ComponentHandle, Model, SharedString, VecModel};
+use slint::{ComponentHandle, Model, ModelExt, SharedString, VecModel};
 use std::cell::RefCell;
 use std::collections::{HashMap, HashSet};
 use std::fmt::Write as _;
@@ -298,10 +298,49 @@ fn activate(logs: &LogState<'_>, only_id: &str, build: bool) -> bool {
     changed
 }
 
-pub fn refresh_build(ui: &AppWindow, reference: &str) {
+pub fn activate_build(ui: &AppWindow, reference: &str) -> bool {
     let logs = ui.global::<LogState>();
     let changed = activate(&logs, reference, true);
-    logs.invoke_fetch(changed);
+    if changed {
+        clear(&logs);
+        logs.set_cleared(false);
+    }
+    changed
+}
+
+// One range per step maps the folded viewport into the full snapshot.
+// Search and copy always have access to lines hidden under folded steps.
+pub fn stages(ui: &AppWindow, rows: Arc<[LogEntry]>, longest: SharedString, notice: &str) {
+    let logs = ui.global::<LogState>();
+    logs.invoke_interrupt();
+    let previous = logs.get_rows();
+    let headers = ui.global::<BuildState>().get_stage_rows();
+    let mut ranges = Vec::with_capacity(headers.row_count());
+    let mut visible = 0;
+    for (i, header) in headers.iter().enumerate() {
+        let first = header.first as usize;
+        let end = headers
+            .row_data(i + 1)
+            .map_or(rows.len(), |e| e.first as usize);
+        ranges.push((visible, first));
+        visible += if header.expanded { end - first } else { 1 };
+    }
+    logs.set_longest(longest);
+    logs.set_records(Rc::new(BuildRows(rows.clone())).into());
+    let folded = slint::ModelRc::new(visible.map(move |row| {
+        let row = row as usize;
+        let index = ranges.partition_point(|(base, _)| *base <= row) - 1;
+        let (base, first) = ranges[index];
+        rows[first + (row - base)].clone()
+    }));
+    logs.set_folded(folded);
+    logs.set_rows(if logs.get_find_query().is_empty() {
+        logs.get_folded()
+    } else {
+        logs.get_records()
+    });
+    logs.set_error(notice.into());
+    search::refresh(&logs, previous);
 }
 
 pub fn refresh(ui: &AppWindow, containers: &[docker::Container], only_id: &str) {
@@ -341,16 +380,17 @@ pub fn deactivate(ui: &AppWindow) {
     }
 }
 
-fn clear(logs: &LogState<'_>) {
+pub fn clear(logs: &LogState<'_>) {
     logs.invoke_interrupt();
     logs.set_loading(false);
     logs.set_tracking(true);
+    logs.set_folded(Default::default());
     logs.set_rows(Default::default());
+    logs.set_records(Default::default());
     if !logs.get_find_query().is_empty() {
         logs.invoke_scan(-1, 0);
     }
     logs.set_longest(Default::default());
-    logs.set_records(Default::default());
     logs.set_error(Default::default());
 }
 
@@ -589,6 +629,7 @@ fn fetch(ui: &AppWindow, reset: bool, requests: &Requests) {
             let records: Vec<_> = rows
                 .into_iter()
                 .map(|(name, line, stamp, (level, end))| LogEntry {
+                    stage: 0,
                     source: name.into(),
                     stamp: stamp.into(),
                     timestamp: line.timestamp.into(),
@@ -644,9 +685,14 @@ fn export_text(logs: &LogState<'_>) -> String {
     let mut text = String::new();
     let timestamps = logs.get_timestamps();
     let names = logs.get_only_id().is_empty();
-    for row in logs.get_rows().iter() {
+    let rows = if logs.get_build() {
+        logs.get_records()
+    } else {
+        logs.get_rows()
+    };
+    for row in rows.iter() {
         if logs.get_build() {
-            let _ = writeln!(text, "{}", row.message);
+            let _ = writeln!(text, "{}{}", row.prefix, row.message);
             continue;
         }
         if timestamps {

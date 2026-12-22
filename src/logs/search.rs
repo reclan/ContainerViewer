@@ -127,6 +127,16 @@ pub(super) fn init(ui: &AppWindow) {
         logs.set_find_error(Default::default());
         logs.set_limited(false);
         let query = logs.get_find_query();
+        if logs.get_build()
+            && ui.global::<crate::BuildState>().get_structured()
+            && !logs.get_cleared()
+        {
+            logs.set_rows(if query.is_empty() {
+                logs.get_folded()
+            } else {
+                logs.get_records()
+            });
+        }
         logs.set_scanning(!query.is_empty());
         if query.is_empty() {
             return;

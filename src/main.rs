@@ -1,6 +1,8 @@
 #![recursion_limit = "512"]
 slint::include_modules!();
 pub use container_viewer::docker;
+mod build_info;
+mod builds;
 mod contexts;
 mod details;
 mod disk;
@@ -183,7 +185,11 @@ impl PageData {
             }
             Self::Builds(items) => {
                 let Some(item) = items.iter().find(|b| b.ref_id == key) else {
-                    return Close;
+                    return if previous.workspace.archived(key).is_some() {
+                        Keep
+                    } else {
+                        Close
+                    };
                 };
                 previous.builds.iter().find(|b| b.ref_id == key) != Some(item)
             }
@@ -323,6 +329,7 @@ fn refresh(ui: &AppWindow, state: &State, force: bool) {
                 );
             }
             let previous_lifetimes = stats::revision();
+            let refresh_builds = page == 4 && result.is_ok();
             match result {
                 Ok(items) => {
                     view.set_last_sync(chrono::Local::now().format("%H:%M:%S").to_string().into());
@@ -334,8 +341,7 @@ fn refresh(ui: &AppWindow, state: &State, force: bool) {
                             if matches!(
                                 tab.as_str(),
                                 "Overview" | "Inspect" | "Mounts" | "Layers" | "Containers"
-                            ) || (page == 4 && tab == "Logs")
-                            {
+                            ) {
                                 details::open(ui, &tab);
                             }
                         }
@@ -391,6 +397,9 @@ fn refresh(ui: &AppWindow, state: &State, force: bool) {
                     None
                 };
             drop(data);
+            if refresh_builds {
+                builds::inventory(ui, &state, force);
+            }
             if inventory {
                 measure(ui, &state);
             }
@@ -405,6 +414,9 @@ fn navigate(ui: &AppWindow, state: &State, page: i32) {
     let view = ui.global::<View>();
     ui.global::<DiskState>().set_stage(0);
     operations::close_detail(ui);
+    if view.get_page() == 4 {
+        state.borrow_mut().workspace.leave(ui);
+    }
     view.set_error("".into());
     view.set_query("".into());
     view.set_filter(0);
@@ -438,6 +450,7 @@ fn main() -> anyhow::Result<()> {
     let state = State::default();
     disk::init(&ui, &state);
     logs::init(&ui);
+    let _build_timer = builds::init(&ui, &state);
     // A disconnected daemon may never return ClientInfo. The local CLI can
     // still identify the selected context, so the picker works while offline.
     work(&ui, docker::context_name, |win, result| {
