@@ -26,7 +26,7 @@ pub(super) fn sensitive_uri(uri: &str) -> bool {
     PRIVATE.is_match(uri)
 }
 
-fn diagnostic(stderr: &str) -> String {
+pub(super) fn diagnostic(stderr: &str) -> String {
     static URI: LazyLock<Regex> =
         LazyLock::new(|| Regex::new(r#"(?i)\b[a-z][a-z0-9+.-]*://[^\s"<>]+"#).unwrap());
     let plain = strip_ansi(stderr.trim());

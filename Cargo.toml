@@ -8,6 +8,9 @@ description = "A native Linux desktop client for Docker Engine"
 [dependencies]
 fontique = { version = "0.12", features = ["fontconfig-dlopen"] }
 anyhow = "1"
+base64 = "0.23"
+flate2 = "1"
+tar = { version = "0.4", default-features = false }
 blocking = "1"
 chrono = "0.4"
 regex = "1"
