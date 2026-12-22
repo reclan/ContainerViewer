@@ -4,6 +4,7 @@ export struct EnvironmentEntry { name: string, value: string, revealed: bool }
 export struct Item {
     key: string, name: string, subtitle: string, status: string, tone: int,
     info: string, extra: string, value: string, last: string,
+    platform: string, progress: float,
     group: bool, child: bool, expanded: bool, selected: bool, partial: bool, selection-disabled: bool,
     running: bool, paused: bool, ports: [PortLabel], hint: string
 }

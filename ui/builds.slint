@@ -1,0 +1,171 @@
+import { ScrollView } from "std-widgets.slint";
+import { Theme } from "theme.slint";
+import { View } from "state.slint";
+import { Label, Glyph } from "controls.slint";
+
+export struct BuildRun {
+    key: string, id: string, status: string, tone: int, created: string, platform: string,
+    time: string, cached: string, fraction: float, share: float
+}
+export struct StageRow {
+    id: string, first: int, running: bool, children: bool, expanded: bool, failed: bool, cached: bool,
+    time: string, start: float, span: float
+}
+export global BuildState {
+    in-out property <[string]> builders;
+    in-out property <[string]> platforms;
+    in-out property <string> builder;
+    in-out property <string> platform;
+    in-out property <[int]> counts: [0,0,0,0];
+    in-out property <bool> loading;
+    in-out property <[BuildRun]> history;
+    in-out property <[string]> ticks;
+    in-out property <float> median;
+    in-out property <string> median-label;
+    in-out property <bool> structured;
+    in-out property <bool> available;
+    in-out property <bool> expanded;
+    in-out property <[StageRow]> stage-rows;
+    in-out property <float> scale: 1;
+    in-out property <string> elapsed;
+    in-out property <string> halfway;
+    in-out property <int> jump-row: -1;
+    callback mode(bool);
+    callback toggle(string);
+    callback restore();
+}
+
+export component BuildPicker inherits Rectangle {
+    in property <[string]> choices;
+    in property <bool> all: true;
+    callback selected(string);
+    in-out property <string> current;
+    height: 22px; width: 118px;
+    border-radius: 4px; border-width: 1px;
+    background: hit.has-hover ? Theme.hover : Theme.panel;
+    border-color: root.current != "" ? Theme.accent : Theme.strong;
+    Label { x: 8px; width: parent.width - 27px; text: root.current == "" ? root.choices[0] : root.current; font-size: 11px; }
+    Glyph { x: parent.width - 19px; source: @image-url("icons/chevron-down.svg"); size: 13px; }
+    hit := TouchArea { clicked => { popup.show(); } }
+    popup := PopupWindow {
+        y: root.height + 3px; width: 158px; height: min(242px, root.choices.length * 24px + 10px);
+        close-policy: close-on-click-outside;
+        Rectangle {
+            background: Theme.panel; border-color: Theme.strong; border-width: 1px; border-radius: 4px;
+            ScrollView {
+                x: 4px; y: 4px; width: parent.width - 8px; height: parent.height - 8px;
+                horizontal-scrollbar-policy: always-off;
+                VerticalLayout {
+                    for name[i] in root.choices: Rectangle {
+                        height: 24px; border-radius: 3px;
+                        background: area.has-hover ? Theme.hover : (i == 0 && root.all ? root.current == "" : name == root.current) ? Theme.tint : transparent;
+                        Label { x: 6px; width: parent.width - 12px; text: name; font-size: 11.5px; }
+                        area := TouchArea { clicked => { if root.all { root.current = i == 0 ? "" : name; View.update(); } root.selected(name); popup.close(); } }
+                    }
+                }
+            }
+        }
+    }
+}
+
+export component BuildStatus inherits Rectangle {
+    in property <int> tone;
+    in property <string> status;
+    width: 18px; height: 18px;
+    if root.tone == 1: Glyph { source: @image-url("icons/circle-check.svg"); colorize: Theme.green; size: 14px; }
+    if root.tone != 1: Rectangle {
+        width: 12px; height: 12px; border-radius: 6px; border-width: 1px;
+        border-color: root.tone == 2 ? Theme.accent : root.tone == 3 ? Theme.red : Theme.dim;
+        if root.tone == 3: Glyph { source: @image-url("icons/x.svg"); colorize: Theme.red; size: 10px; }
+        if root.tone == 2: Rectangle { width: 6px; height: 6px; border-radius: 3px; background: Theme.accent; }
+    }
+    Tooltip { text: @markdown("\{root.status}"); }
+}
+
+component Small inherits Label { font-size: 11.5px; color: Theme.muted; }
+component RunRow inherits Rectangle {
+    in property <bool> header;
+    in property <BuildRun> run;
+    height: 27px;
+    background: header ? Theme.header : View.detail-key == run.key ? Theme.tint : area.has-hover ? Theme.hover : Theme.panel;
+    HorizontalLayout {
+        x: 0; y: 0; width: parent.width; height: parent.height;
+        padding-left: 12px; padding-right: 18px; spacing: 10px; cross-axis-alignment: center;
+        BuildStatus { visible: !root.header; status: root.run.status; tone: root.run.tone; }
+        Small { text: root.header ? "Build ID" : root.run.id; font-family: root.header ? "Inter" : Theme.mono; color: root.header ? Theme.muted : Theme.text; width: 85px; }
+        Small { text: root.header ? "Created" : root.run.created; horizontal-stretch: 1; }
+        if root.width > 540px: Small { text: root.header ? "Platform" : root.run.platform; width: root.width * 0.22; font-family: root.header ? "Inter" : Theme.mono; }
+        Small { text: root.header ? "Cached" : root.run.cached; width: 85px; font-family: root.header ? "Inter" : Theme.mono; }
+        Small { text: root.header ? "Time" : root.run.time; width: 72px; horizontal-alignment: right; color: root.header ? Theme.muted : Theme.text; font-family: root.header ? "Inter" : Theme.mono; }
+    }
+    Rectangle { y: parent.height - 1px; height: 1px; background: Theme.line; }
+    area := TouchArea {
+        enabled: !root.header; mouse-cursor: pointer;
+        clicked => { View.action("related", root.run.key); }
+        double-clicked => { View.action("open", root.run.key); }
+    }
+}
+
+component HistoryPlot inherits Rectangle {
+    height: 173px;
+    private property <int> count: BuildState.history.length;
+    private property <length> step: (self.width - 68px) / max(1, count);
+    for value[i] in BuildState.ticks: Rectangle {
+        y: 116px - i * 32px; height: 1px; x: 50px; width: parent.width - 68px;
+        background: Theme.line;
+        Small { x: -50px; y: -9px; width: 44px; height: 18px; horizontal-alignment: right; text: value; font-size: 10px; }
+    }
+    for run[i] in BuildState.history: Rectangle {
+        x: 50px + i * root.step; width: root.step; height: parent.height;
+        private property <bool> current: run.key == View.detail-key;
+        background: hit.has-hover ? Theme.hover : transparent;
+        bar := Rectangle {
+            width: min(36px, parent.width * 0.44); height: max(1px, run.fraction * 96px);
+            y: 116px - self.height; background: parent.current ? Theme.accent : Theme.accent.with-alpha(0.5);
+            border-top-left-radius: 3px; border-top-right-radius: 3px;
+            visible: run.fraction >= 0;
+        }
+        if root.step >= 56px: Small { y: bar.y - 19px; height: 18px; font-family: Theme.mono; horizontal-alignment: center; text: run.time; color: parent.current ? Theme.accent : Theme.text; }
+        if run.share >= 0: Rectangle {
+            y: 128px; width: min(116px,parent.width * 0.68); height: 4px; background: Theme.strong; border-radius: 2px;
+            Rectangle { x: 0; width: parent.width * run.share; background: Theme.green; border-radius: 2px; }
+        }
+        Small { y: 138px; height: 19px; font-family: Theme.mono; horizontal-alignment: center; text: root.step >= 70px ? run.id : "\{i+1}"; color: parent.current ? Theme.accent : Theme.muted; }
+        hit := TouchArea {
+            mouse-cursor: pointer;
+            clicked => { View.action("related", run.key); }
+            double-clicked => { View.action("open", run.key); }
+            Tooltip { text: @markdown("\{run.id} · \{run.time} · \{run.cached} cached"); }
+        }
+    }
+    if BuildState.median >= 0: Rectangle {
+        y: 116px - 96px * BuildState.median; height: 1px; x: 50px; width: parent.width - 68px;
+        for i in floor((root.width - 68px) / 8px): Rectangle { x: i * 8px; width: 4px; background: Theme.dim; }
+    }
+}
+
+export component BuildHistory inherits Rectangle {
+    background: Theme.panel;
+    ScrollView {
+        horizontal-scrollbar-policy: always-off;
+        VerticalLayout {
+            HorizontalLayout {
+                height: 33px; padding-left: 14px; padding-right: 14px; spacing: 12px; cross-axis-alignment: center;
+                Label { text: "Related history"; font-weight: 600; font-size: 12px; }
+                Small { text: BuildState.loading ? "Loading…" : "\{BuildState.history.length} runs"; }
+                Rectangle { horizontal-stretch: 1; }
+                if BuildState.history.length > 1: Small { text: "Duration"; color: Theme.accent; }
+                if BuildState.history.length > 1: Small { text: "Cache share"; color: Theme.green; }
+                if BuildState.history.length > 1: Small { text: "Median  " + BuildState.median-label; }
+            }
+            if BuildState.history.length > 1: HistoryPlot {}
+            if BuildState.history.length > 1: RunRow { header: true; }
+            for run[i] in BuildState.history: RunRow { run: BuildState.history[BuildState.history.length - 1 - i]; }
+            if BuildState.history.length <= 1: Small {
+                height: 64px; text: BuildState.loading ? "Checking related records…" : "No other matching builds in this builder’s history";
+                horizontal-alignment: center;
+            }
+            Rectangle { vertical-stretch: 1; }
+        }
+    }
+}

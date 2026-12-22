@@ -3,6 +3,8 @@ import { ScrollView, ListView } from "std-widgets.slint";
 import { Button, Label, Glyph } from "controls.slint";
 import { View, EnvironmentEntry } from "state.slint";
 import { Theme } from "theme.slint";
+import { BuildInfoPane, BuildSourcePane } from "build-info.slint";
+import { BuildHistory } from "builds.slint";
 import { Logs, LogState } from "logs.slint";
 
 component PanelButton inherits Button {
@@ -273,6 +275,9 @@ export component Inspector inherits Rectangle {
         }
         Rectangle {
             vertical-stretch: 1; min-height: 0px; clip: true;
+            if View.page == 4 && View.tab == "Info": BuildInfoPane { }
+            if View.page == 4 && (View.tab == "Source" || View.tab == "Error"): BuildSourcePane { }
+            if View.page == 4 && View.tab == "History": BuildHistory { }
             if View.tab == "Logs": Logs { }
             if View.tab == "Files" && View.body == "": Files { }
             if root.inspecting && !root.raw: Inspection { }
