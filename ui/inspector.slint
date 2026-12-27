@@ -141,7 +141,7 @@ component Inspection inherits Rectangle {
 
 component TextPane inherits Rectangle {
     private property <bool> terminal: View.tab == "Logs" || View.tab == "Exec";
-    background: terminal ? (Theme.dark ? #0d1015 : #12161e) : Theme.panel;
+    background: terminal ? Theme.console : Theme.panel;
     clip: true;
     ScrollView {
         x: 12px; y: 8px; width: parent.width - 12px; height: max(1px, parent.height - 12px);
@@ -150,32 +150,33 @@ component TextPane inherits Rectangle {
         content := TextInput {
             x: 0px; y: 0px; width: parent.visible-width - 12px; height: self.preferred-height;
             text: View.body; font-family: Theme.mono; font-size: 11.5px;
-            color: root.terminal ? #d8dee9 : Theme.text; read-only: true; single-line: false;
-            wrap: word-wrap; selection-background-color: Theme.accent;
+            color: root.terminal ? Theme.console-text : Theme.text; read-only: true; single-line: false;
+            wrap: word-wrap; selection-background-color: Theme.console-selection;
+            selection-foreground-color: white;
         }
     }
 }
 
 component ExecPane inherits Rectangle {
-    background: Theme.dark ? #0d1015 : #12161e;
+    background: Theme.console;
     VerticalLayout {
         TextPane { vertical-stretch: 1; min-height: 0px; }
-        Rectangle { height: 1px; background: #232a36; }
+        Rectangle { height: 1px; background: Theme.console-line; }
         HorizontalLayout {
             padding-left: 12px; height: 33px; spacing: 5px; alignment: start; cross-axis-alignment: center;
-            Glyph { source: @image-url("icons/terminal.svg"); size: 14px; colorize: #34d399; }
+            Glyph { source: @image-url("icons/terminal.svg"); size: 14px; colorize: Theme.green; }
             Label {
-                text: "Open shell"; color: #34d399; font-family: Theme.mono; font-size: 11.5px;
+                text: "Open shell"; color: Theme.green; font-family: Theme.mono; font-size: 11.5px;
                 horizontal-stretch: 0;
             }
             for shell in ["sh","bash","ash","zsh","fish"]: Rectangle {
                 width: title.preferred-width + 16px; height: 23px;
-                background: hit.has-hover ? #273244 : transparent; border-radius: 3px;
+                background: hit.has-hover ? Theme.hover : transparent; border-radius: 3px;
                 accessible-role: button; accessible-label: "Launch " + shell + " in a desktop terminal";
                 accessible-action-default => { View.action("terminal", shell); }
                 Tooltip { text: @markdown("Launch \{shell} in a desktop terminal"); }
                 title := Label {
-                    text: shell; color: #d8dee9; font-size: 11.5px; font-family: Theme.mono;
+                    text: shell; color: Theme.console-text; font-size: 11.5px; font-family: Theme.mono;
                     horizontal-alignment: center;
                 }
                 hit := TouchArea { mouse-cursor: pointer; clicked => { View.action("terminal", shell); } }
