@@ -146,6 +146,7 @@ fn reset(ui: &AppWindow, app: &State, info: docker::Info) {
     v.set_last_sync("".into());
     host_usage(&v, None);
     engine_status(&v, &info);
+    v.set_engine_error("".into());
     v.set_online(1);
     *app.borrow_mut() = Data {
         engine: info,

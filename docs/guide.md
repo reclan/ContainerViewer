@@ -65,6 +65,8 @@ Search works the same way in individual container logs, combined logs and build 
 
 ## Volumes
 
+You can select volumes while **Checking…** is visible. Deletion stays disabled until the check finishes. Sizes load separately.
+
 Select a volume to inspect its mounts, clone it or export a tar archive. **Stop writes first**, especially for databases. Docker may pull `docker.io/library/alpine:3.22`. A temporary container mounts the source read-only with networking and logging disabled. A failed clone can leave an incomplete destination volume.
 
 ## Builds
