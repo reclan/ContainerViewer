@@ -8,6 +8,7 @@ use crate::{
         Build,
         build_details::{self, BuildMeta},
         build_steps::{self, BuildSteps},
+        unique_builds,
     },
     operations,
     resources::{Data, strings},
@@ -15,7 +16,7 @@ use crate::{
 };
 use slint::{ComponentHandle, Timer, TimerMode};
 use std::{
-    collections::{HashMap, HashSet},
+    collections::{HashMap, HashSet, VecDeque},
     sync::{
         Arc, Mutex,
         atomic::{AtomicBool, Ordering},
@@ -42,7 +43,9 @@ struct Stream {
 #[derive(Default)]
 pub struct Workspace {
     meta: HashMap<String, BuildMeta>,
+    queue: VecDeque<String>,
     pending: HashMap<String, Job>,
+    metadata_dirty: bool,
     failed: HashSet<String>,
     pub ambiguous: HashSet<String>,
     live: HashMap<String, Stream>,
@@ -67,11 +70,52 @@ fn same_id(a: &str, b: &str) -> bool {
     a.rsplit('/').next() == b.rsplit('/').next()
 }
 
-fn unique(builds: &[Build], key: &str) -> bool {
-    builds.iter().filter(|b| same_id(&b.ref_id, key)).count() == 1
-}
-
 impl Workspace {
+    // Rebuild on inventory or detail changes. Workers consume the queue in
+    // order without rescanning all the rows before each inspect request.
+    fn schedule<'a>(&mut self, builds: &'a [Build]) -> Vec<&'a Build> {
+        self.queue.clear();
+        let mut live = Vec::new();
+        for b in unique_builds(builds) {
+            let key = &b.ref_id;
+            if self.ambiguous.contains(key)
+                || self.detail.as_ref().is_some_and(|s| s.build.ref_id == *key)
+            {
+                continue;
+            }
+            if active(b) && self.live.len() + live.len() < 4 && !self.live.contains_key(key) {
+                live.push(b);
+            }
+            if !self.meta.contains_key(key)
+                && !self.pending.contains_key(key)
+                && !self.failed.contains(key)
+            {
+                self.queue.push_back(key.clone());
+            }
+        }
+        live
+    }
+
+    fn next_inspect(&mut self) -> Option<(String, Arc<AtomicBool>)> {
+        if self.pending.len() >= 2 {
+            return None;
+        }
+        let key = self.queue.pop_front()?;
+        let stop = self.pending.entry(key.clone()).or_default().0.clone();
+        Some((key, stop))
+    }
+
+    fn finish_inspect(&mut self, key: String, meta: Option<BuildMeta>) -> bool {
+        self.pending.remove(&key);
+        if let Some(meta) = meta {
+            self.meta.insert(key, meta);
+            self.metadata_dirty = true;
+        } else {
+            self.failed.insert(key);
+        }
+        self.pending.is_empty() && self.queue.is_empty()
+    }
+
     pub fn metadata(&self, b: &Build) -> Option<&BuildMeta> {
         self.meta
             .get(&b.ref_id)
@@ -130,7 +174,9 @@ impl Workspace {
     }
     pub fn leave(&mut self, ui: &AppWindow) {
         self.older = Default::default();
+        self.queue.clear();
         self.pending.clear();
+        self.metadata_dirty = false;
         self.live.clear();
         self.progress.clear();
         self.close(ui);
@@ -177,7 +223,7 @@ pub fn init(ui: &AppWindow, state: &State) -> Timer {
         }
         let mut d = state.borrow_mut();
         let ws = &mut d.workspace;
-        let mut dirty = false;
+        let mut dirty = ws.metadata_dirty;
         for (id, stream) in &ws.live {
             if let Some(snapshot) = stream.latest.lock().unwrap().take() {
                 ws.progress.insert(id.clone(), progress(&snapshot.timing));
@@ -212,11 +258,16 @@ pub fn init(ui: &AppWindow, state: &State) -> Timer {
             dirty = true;
         }
         if dirty {
-            d.render(&ui);
-            history::update(&ui, &d);
+            render(&ui, &mut d);
         }
     });
     timer
+}
+
+fn render(ui: &AppWindow, d: &mut Data) {
+    d.workspace.metadata_dirty = false;
+    d.render(ui);
+    history::update(ui, d);
 }
 
 fn progress(s: &BuildSteps) -> (usize, usize, usize) {
@@ -246,8 +297,7 @@ fn load_info(ui: &AppWindow, state: &State, item: &mut Selection) {
                     build_info::show(ui, &details);
                     d.workspace.pending.remove(&selected);
                     d.workspace.meta.insert(selected, details.meta);
-                    d.render(ui);
-                    history::update(ui, &d);
+                    render(ui, &mut d);
                 }
                 Err(e) => ui
                     .global::<BuildInfo>()
@@ -298,52 +348,33 @@ fn stream(ui: &AppWindow, state: &State, build: Build, detail: bool) -> Stream {
             } else {
                 w.live.remove(&key);
             }
-            d.render(ui);
+            render(ui, &mut d);
         },
     );
     stream
 }
 
 // Only two lightweight inspect requests at a time. Never export an archive for a table row.
-fn enrich(ui: &AppWindow, state: &State, d: &mut Data) {
-    let w = &mut d.workspace;
-    for b in &d.builds {
-        if w.pending.len() >= 2 {
-            break;
-        }
-        let key = &b.ref_id;
-        if w.meta.contains_key(key)
-            || w.pending.contains_key(key)
-            || w.failed.contains(key)
-            || w.detail.as_ref().is_some_and(|s| s.build.ref_id == *key)
-            || w.ambiguous.contains(key)
-            || !unique(&d.builds, key)
-        {
-            continue;
-        }
-        let stop = w.pending.entry(key.clone()).or_default().0.clone();
+fn enrich(ui: &AppWindow, state: &State, w: &mut Workspace) {
+    while let Some((key, stop)) = w.next_inspect() {
         let cancelled = stop.clone();
         let id = key.clone();
         let data = state.clone();
         work(
             ui,
             move || build_details::inspect_meta(&id, || cancelled.load(Ordering::Acquire)),
-            {
-                let key = key.clone();
-                move |ui, result| {
-                    if stop.load(Ordering::Acquire) {
-                        return;
-                    }
-                    let mut d = data.borrow_mut();
-                    d.workspace.pending.remove(&key);
-                    if let Ok(m) = result {
-                        d.workspace.meta.insert(key, m);
-                    } else {
-                        d.workspace.failed.insert(key);
-                    }
-                    enrich(ui, &data, &mut d);
-                    d.render(ui);
-                    history::update(ui, &d);
+            move |ui, result| {
+                if stop.load(Ordering::Acquire) {
+                    return;
+                }
+                let mut d = data.borrow_mut();
+                let w = &mut d.workspace;
+                // The progress timer batches intermediate results. Flush the
+                // last one immediately, including the loading indicator.
+                if w.finish_inspect(key, result.ok()) {
+                    render(ui, &mut d);
+                } else {
+                    enrich(ui, &data, w);
                 }
             },
         );
@@ -357,11 +388,7 @@ pub fn inventory(ui: &AppWindow, state: &State, force: bool) {
         builds,
         ..
     } = &mut *d;
-    let keys: HashSet<_> = builds
-        .iter()
-        .filter(|b| unique(builds, &b.ref_id))
-        .map(|b| b.ref_id.as_str())
-        .collect();
+    let keys: HashSet<_> = unique_builds(builds).map(|b| b.ref_id.as_str()).collect();
     let running: HashSet<_> = builds
         .iter()
         .filter(|b| active(b) && keys.contains(b.ref_id.as_str()))
@@ -393,27 +420,16 @@ pub fn inventory(ui: &AppWindow, state: &State, force: bool) {
     if force && ui.global::<View>().get_tab() == "History" {
         history::load(ui, state, &mut d, true);
     }
-    d.render(ui);
-    history::update(ui, &d);
+    render(ui, &mut d);
 }
 
 fn watch(ui: &AppWindow, state: &State, d: &mut Data) {
     let w = &mut d.workspace;
-    for b in &d.builds {
-        if w.live.len() >= 4 {
-            break;
-        }
-        if active(b)
-            && !w.ambiguous.contains(&b.ref_id)
-            && !w.live.contains_key(&b.ref_id)
-            && w.detail.as_ref().is_none_or(|s| s.build.ref_id != b.ref_id)
-            && unique(&d.builds, &b.ref_id)
-        {
-            w.live
-                .insert(b.ref_id.clone(), stream(ui, state, b.clone(), false));
-        }
+    for b in w.schedule(&d.builds) {
+        w.live
+            .insert(b.ref_id.clone(), stream(ui, state, b.clone(), false));
     }
-    enrich(ui, state, d);
+    enrich(ui, state, w);
 }
 
 fn select(ui: &AppWindow, state: &State, w: &mut Workspace, b: &Build, force: bool) {
@@ -510,6 +526,60 @@ pub fn tab(ui: &AppWindow, state: &State) {
 #[cfg(test)]
 mod tests {
     use super::*;
+
+    fn running(i: usize) -> Build {
+        Build {
+            ref_id: format!("builder/node/id{i}"),
+            status: "Running".into(),
+            ..Default::default()
+        }
+    }
+
+    #[test]
+    fn metadata_is_bounded_and_only_the_last_response_requests_an_immediate_render() {
+        let builds: Vec<_> = (0..4).map(running).collect();
+        let mut w = Workspace::default();
+        w.schedule(&builds);
+        let (a, _) = w.next_inspect().unwrap();
+        let (b, _) = w.next_inspect().unwrap();
+        assert_eq!(a, builds[0].ref_id);
+        assert_eq!(b, builds[1].ref_id);
+        assert!(w.next_inspect().is_none());
+        assert!(!w.finish_inspect(b, None));
+        assert!(!w.metadata_dirty);
+        assert!(!w.finish_inspect(a, Some(BuildMeta::default())));
+        assert!(w.metadata_dirty);
+
+        let (c, _) = w.next_inspect().unwrap();
+        assert_eq!(c, builds[2].ref_id);
+        // A history lookup can discover a collision while a request is queued.
+        w.ambiguous.insert(builds[3].ref_id.clone());
+        w.schedule(&builds);
+        assert!(w.next_inspect().is_none());
+        assert!(w.finish_inspect(c, None));
+        assert!(w.metadata_dirty);
+    }
+
+    #[test]
+    fn scheduling_excludes_duplicate_ids_and_open_details_and_caps_live_streams() {
+        let mut builds: Vec<_> = (0..8).map(running).collect();
+        builds[1].ref_id = "builder/different-node/id0".into();
+        let mut w = Workspace {
+            detail: Some(Selection {
+                build: builds[2].clone(),
+                platform: String::new(),
+                info: Job::default(),
+                stream: None,
+                logs: Default::default(),
+            }),
+            ..Default::default()
+        };
+        w.live.insert(builds[3].ref_id.clone(), Stream::default());
+        let live = w.schedule(&builds);
+        assert_eq!(live, builds[4..7].iter().collect::<Vec<_>>());
+        assert_eq!(w.next_inspect().unwrap().0, builds[3].ref_id);
+    }
+
     #[test]
     fn ambiguous_ids_and_late_workers_are_never_reused() {
         let a = Build {

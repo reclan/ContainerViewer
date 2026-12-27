@@ -16,7 +16,7 @@ pub use context::{
     DIRECT_HOST_LABEL, Snapshot, command, context_name, contexts, local_endpoint, snapshot,
     switch_context, terminal_command,
 };
-pub use disk::{disk, disk_reclaimable, volumes};
+pub use disk::{disk, disk_reclaimable, volume_inventory, volume_usage, volumes};
 pub use files::{files, read_file};
 pub use model::*;
 
@@ -426,18 +426,19 @@ fn build_from_row(row: &Value) -> Build {
 
 // Buildx lists builder/node/id but history rm addresses a record by its last
 // component. Resolve against the entire inventory, even when the UI is filtered.
-pub fn removable_builds(builds: &[Build]) -> HashMap<&str, &Build> {
-    let mut by_id = HashMap::new();
+pub fn unique_builds(builds: &[Build]) -> impl Iterator<Item = &Build> {
+    let mut counts = HashMap::new();
     for build in builds {
         let id = build.ref_id.rsplit('/').next().unwrap_or_default();
-        by_id
-            .entry(id)
-            .and_modify(|entry| *entry = None)
-            .or_insert(Some(build));
+        *counts.entry(id).or_insert(0usize) += 1;
     }
-    by_id
-        .into_values()
-        .flatten()
+    builds
+        .iter()
+        .filter(move |build| counts[build.ref_id.rsplit('/').next().unwrap_or_default()] == 1)
+}
+
+pub fn removable_builds(builds: &[Build]) -> HashMap<&str, &Build> {
+    unique_builds(builds)
         .filter(|build| {
             build_id(&build.ref_id).is_ok()
                 && matches!(

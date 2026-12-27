@@ -50,7 +50,7 @@ fn details() -> Result<Value> {
 }
 
 pub fn volumes() -> Result<Vec<Volume>> {
-    super::snapshot().run(read_volumes)
+    super::snapshot().run(|| read_inventory(true))
 }
 
 pub(super) fn volume_metadata(row: &Value) -> Volume {
@@ -65,7 +65,56 @@ pub(super) fn volume_metadata(row: &Value) -> Volume {
     }
 }
 
-fn read_volumes() -> Result<Vec<Volume>> {
+#[derive(Default)]
+struct Usage {
+    size: Option<u64>,
+    links: Option<usize>,
+}
+
+#[derive(Default)]
+pub struct VolumeUsage(HashMap<String, Usage>);
+
+impl VolumeUsage {
+    // Docker may omit volumes managed by plugins. Never downgrade an exact
+    // mount count (including stopped containers) based on a disk report.
+    pub fn apply(&self, volumes: &mut [Volume]) {
+        for volume in volumes {
+            let usage = self.0.get(&volume.name);
+            volume.size = usage.and_then(|v| v.size);
+            volume.links = volume.links.max(usage.and_then(|v| v.links));
+        }
+    }
+}
+
+pub fn volume_usage() -> Result<VolumeUsage> {
+    let data = details()?;
+    Ok(VolumeUsage(
+        data.list("Volumes")
+            .iter()
+            .map(|row| {
+                let size = row.s("Size");
+                let usage = Usage {
+                    size: size
+                        .starts_with(|ch: char| ch.is_ascii_digit())
+                        .then(|| bytes(size)),
+                    links: row["Links"]
+                        .as_u64()
+                        .and_then(|n| usize::try_from(n).ok())
+                        .or_else(|| row.s("Links").trim().parse().ok()),
+                };
+                (row.text("Name"), usage)
+            })
+            .collect(),
+    ))
+}
+
+/// Fetch the table and exact mount owners without waiting for system df.
+/// The removal path still checks a fresh inventory including the disk report.
+pub fn volume_inventory() -> Result<Vec<Volume>> {
+    super::snapshot().run(|| read_inventory(false))
+}
+
+fn read_inventory(with_usage: bool) -> Result<Vec<Volume>> {
     let inventory = run(&["volume", "ls", "--quiet"], 30)?;
     let names: Vec<_> = inventory.stdout.lines().filter(|s| !s.is_empty()).collect();
     *super::snapshot()
@@ -75,43 +124,41 @@ fn read_volumes() -> Result<Vec<Volume>> {
     if names.is_empty() {
         return Ok(Vec::new());
     }
-    // system df can omit non-local drivers or fail independently of volume ls.
-    let data = details().unwrap_or(Value::Null);
-    let usage: HashMap<_, _> = data
-        .list("Volumes")
-        .iter()
-        .map(|v| (v.s("Name"), v))
-        .collect();
-    let volumes = inspect_many("volume", &names)?;
-    let reported_links = |volume: &Value| {
-        let row = usage.get(volume.s("Name"))?;
-        row["Links"]
-            .as_u64()
-            .and_then(|n| usize::try_from(n).ok())
-            .or_else(|| row.s("Links").trim().parse().ok())
-    };
-    // df can truncate mount names. Use exact volume names from one batch of
-    // container inspections, including stopped containers and repeat mounts.
-    // An absent or invalid Links value requires a successful lookup, too.
-    let owners = if volumes.iter().all(|v| reported_links(v) == Some(0)) {
-        Some(HashMap::new())
+    let usage = if with_usage {
+        volume_usage().unwrap_or_default()
     } else {
-        // If inspection is unavailable, keep known df counts and leave
-        // unreported usage unknown instead of treating it as zero.
-        super::containers().ok().map(mount_owners)
+        VolumeUsage::default()
     };
-    Ok(volumes
+    let owners = || super::containers().ok().map(mount_owners);
+    let (volumes, owners) = if with_usage {
+        let volumes = inspect_many("volume", &names)?;
+        let unused = volumes
+            .iter()
+            .all(|v| usage.0.get(v.s("Name")).is_some_and(|v| v.links == Some(0)));
+        (
+            volumes,
+            if unused {
+                Some(HashMap::new())
+            } else {
+                owners()
+            },
+        )
+    } else {
+        let session = super::snapshot();
+        std::thread::scope(|scope| -> Result<_> {
+            let task = scope.spawn(move || session.run(owners));
+            Ok((
+                inspect_many("volume", &names)?,
+                task.join().unwrap_or_default(),
+            ))
+        })?
+    };
+    let mut volumes: Vec<_> = volumes
         .iter()
         .map(|row| {
-            let summary = usage.get(row.s("Name"));
             let mounts = owners.as_ref().and_then(|map| map.get(row.s("Name")));
-            let inspected = owners.as_ref().map(|_| mounts.map_or(0, BTreeSet::len));
             Volume {
-                size: summary
-                    .map(|v| v.s("Size"))
-                    .filter(|s| s.starts_with(|ch: char| ch.is_ascii_digit()))
-                    .map(bytes),
-                links: reported_links(row).max(inspected),
+                links: owners.as_ref().map(|_| mounts.map_or(0, BTreeSet::len)),
                 mounted_by: mounts
                     .map(|names| {
                         names
@@ -124,7 +171,9 @@ fn read_volumes() -> Result<Vec<Volume>> {
                 ..volume_metadata(row)
             }
         })
-        .collect())
+        .collect();
+    usage.apply(&mut volumes);
+    Ok(volumes)
 }
 
 fn image_items(records: &[Value]) -> Vec<DiskItem> {
@@ -311,6 +360,18 @@ mod tests {
             groups.iter().map(|g| g.reclaimable).sum::<u64>(),
             2_325_000_000
         );
+    }
+
+    #[test]
+    fn a_missing_disk_report_expires_sizes_and_preserves_inspected_usage() {
+        let mut volumes = [Some(0), Some(2), None].map(|links| super::Volume {
+            size: Some(42),
+            links,
+            ..Default::default()
+        });
+        super::VolumeUsage::default().apply(&mut volumes);
+        assert!(volumes.iter().all(|volume| volume.size.is_none()));
+        assert_eq!(volumes.map(|volume| volume.links), [Some(0), Some(2), None]);
     }
 
     #[test]

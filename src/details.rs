@@ -157,7 +157,32 @@ pub fn clear_inspection(view: &View<'_>) {
 const EXEC: &str = "Choose a shell installed in this container to open it in a desktop terminal.\n\
     The session runs as the container’s configured user. Type exit to close it.";
 
-pub fn open(ui: &AppWindow, tab: &str) {
+fn volume_overview(volumes: &[docker::Volume], key: &str) -> String {
+    let Some(volume) = volumes.iter().find(|v| v.name == key).cloned() else {
+        return "Volume not found".into();
+    };
+    fields(&[
+        ("Name", volume.name),
+        ("Driver", volume.driver),
+        ("Scope", volume.scope),
+        ("Created", date(&volume.created)),
+        (
+            "Size",
+            volume.size.map(size).unwrap_or_else(|| "Unknown".into()),
+        ),
+        (
+            "Containers",
+            volume
+                .links
+                .map(|count| count.to_string())
+                .unwrap_or_else(|| "Unknown".into()),
+        ),
+        ("Project", volume.project),
+        ("Mountpoint", volume.mountpoint),
+    ])
+}
+
+pub fn open(ui: &AppWindow, tab: &str, volumes: &[docker::Volume]) {
     REVISION.fetch_add(1, Ordering::Relaxed);
     let view = ui.global::<View>();
     view.set_tab(tab.into());
@@ -165,6 +190,7 @@ pub fn open(ui: &AppWindow, tab: &str) {
     clear_inspection(&view);
     view.set_body(Default::default());
     match (view.get_page(), tab) {
+        (3, "Overview") => view.set_body(volume_overview(volumes, &view.get_detail_key()).into()),
         (0, "Logs" | "Stats") => {}
         (4, "Info" | "Source" | "Error" | "Logs" | "History") => {}
         (0, "Inspect") => load(ui, |_, key, _| {
@@ -261,31 +287,6 @@ fn render(page: i32, key: &str, tab: &str) -> Result<String> {
             Ok(related(&docker::containers()?, id, false))
         }
         ("volume", "Containers") => Ok(related(&docker::containers()?, key, true)),
-        ("volume", "Overview") => {
-            let volume = docker::volumes()?
-                .into_iter()
-                .find(|v| v.name == key)
-                .context("Volume not found")?;
-            Ok(fields(&[
-                ("Name", volume.name),
-                ("Driver", volume.driver),
-                ("Scope", volume.scope),
-                ("Created", date(&volume.created)),
-                (
-                    "Size",
-                    volume.size.map(size).unwrap_or_else(|| "Unknown".into()),
-                ),
-                (
-                    "Containers",
-                    volume
-                        .links
-                        .map(|count| count.to_string())
-                        .unwrap_or_else(|| "Unknown".into()),
-                ),
-                ("Project", volume.project),
-                ("Mountpoint", volume.mountpoint),
-            ]))
-        }
         _ => bail!("Unknown {kind} tab."),
     }
 }

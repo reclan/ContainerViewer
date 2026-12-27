@@ -85,8 +85,8 @@ component Marker inherits Rectangle {
         border-color: root.checked || root.mixed || hit.has-hover ? Theme.accent : Theme.dark ? #8093ab : #78899e;
         background: root.checked || root.mixed ? Theme.accent : hit.has-hover ? Theme.wash : transparent;
         opacity: root.enabled ? 1 : 0.45;
-        if root.checked: Glyph { size: 11px; source: @image-url("icons/check.svg"); colorize: white; }
-        if root.mixed: Rectangle { height: 2px; width: 8px; border-radius: 1px; background: white; }
+        Glyph { visible: root.checked; size: 11px; source: @image-url("icons/check.svg"); colorize: white; }
+        Rectangle { visible: root.mixed; height: 2px; width: 8px; border-radius: 1px; background: white; }
     }
     hit := TouchArea {
         enabled: root.enabled; mouse-cursor: pointer;
