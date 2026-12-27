@@ -1,5 +1,7 @@
 //! User zoom is relative to the current monitor's scale. Keep the native
 //! surface in physical pixels and let Slint lay out and draw at the new DPI.
+mod shortcuts;
+
 use crate::{AppWindow, View, persist};
 use slint::{
     ComponentHandle, Window,
@@ -114,6 +116,8 @@ pub fn install(ui: &AppWindow, saved: i32) {
         cursor: Arc::default(),
     };
     let view = ui.global::<View>();
+    let shortcuts = shortcuts::provider();
+    view.set_shortcut_modifier(shortcuts.label().into());
     let mut initialized = false;
 
     let weak = ui.as_weak();
@@ -157,7 +161,6 @@ pub fn install(ui: &AppWindow, saved: i32) {
                 scale.dpi.set(window.scale_factor());
                 scale.apply(&ui, view.get_zoom());
             }
-            let ctrl = modifiers.control_key() && !modifiers.alt_key() && !modifiers.super_key();
             match event {
                 WindowEvent::CursorMoved { .. } => {
                     *scale.cursor.lock().unwrap() = Some(event.clone())
@@ -176,7 +179,7 @@ pub fn install(ui: &AppWindow, saved: i32) {
                 }
                 WindowEvent::ModifiersChanged(m) => {
                     modifiers = m.state();
-                    if !modifiers.control_key() {
+                    if !shortcuts.active(modifiers) {
                         wheel = Wheel::default();
                     }
                 }
@@ -185,17 +188,24 @@ pub fn install(ui: &AppWindow, saved: i32) {
                     wheel = Wheel::default();
                 }
                 // Handle shortcuts at the window boundary, including inside editors and dialogs.
-                WindowEvent::KeyboardInput { event, .. } if ctrl => {
-                    if let Key::Character(key) = event.logical_key.as_ref()
-                        && let Some(next) = shortcut(key, view.get_zoom())
-                    {
+                WindowEvent::KeyboardInput { event, .. } if shortcuts.active(modifiers) => {
+                    let Key::Character(key) = event.logical_key.as_ref() else {
+                        return EventResult::Propagate;
+                    };
+                    if shortcuts.closes_window(modifiers, key) {
+                        if event.state.is_pressed() {
+                            window.dispatch_event(SlintEvent::CloseRequested);
+                        }
+                        return EventResult::PreventDefault;
+                    }
+                    if let Some(next) = shortcut(key, view.get_zoom()) {
                         if event.state.is_pressed() {
                             view.invoke_change_zoom(next);
                         }
                         return EventResult::PreventDefault;
                     }
                 }
-                WindowEvent::MouseWheel { delta, .. } if ctrl => {
+                WindowEvent::MouseWheel { delta, .. } if shortcuts.active(modifiers) => {
                     let steps = wheel.steps(*delta, scale.dpi.get());
                     if steps != 0 {
                         view.invoke_change_zoom(view.get_zoom() + 5 * steps);

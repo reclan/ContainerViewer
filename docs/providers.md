@@ -1,30 +1,49 @@
-# Системные адаптеры
+# Platform adapters
 
-Код экранов обращается к провайдерам. Сборка выбирает реализацию для ОС, а каждое подключение к Docker хранит собственный провайдер CLI.
+[Русский](providers.ru.md) · [Technical debt](technical-debt.md)
 
-| Интерфейс | Реализации | Назначение |
-| --- | --- | --- |
-| [DesktopProvider](../src/desktop.rs) | `desktop/unix.rs`, `desktop/windows.rs` | Каталог настроек, запуск проверки GPU, браузер, терминал, диалоги выбора файлов. |
-| [DockerProvider](../src/docker/provider.rs) | `provider/unix.rs`, `provider/windows.rs` | Linux CLI, Windows CLI и WSL. Выбор программы, подписи подключения, формата пути сборки и способа передачи переменных. |
-| [ProcessProvider](../src/process/provider.rs) | `process/unix.rs`, `process/windows.rs` | Группы процессов Unix или объекты Job в Windows. Чтение двух потоков, отмена и завершение дочерних процессов. Общий Job следит за сроком выполнения. |
-| [StorageProvider и EnvFileProvider](../src/platform/storage.rs) | `platform/storage/unix.rs`, `platform/storage/windows.rs`, стандартный ввод | Создание и удаление файлов экспорта, время жизни входного файла Docker. |
-| [HostProvider](../src/telemetry.rs) | `telemetry/unix.rs`, `telemetry/windows.rs` | Проверка локальности движка, загрузка CPU и использование памяти. |
+The UI accesses the operating system through providers. Most are selected at compile time. Each Docker connection has its own CLI provider, so the Windows app can switch between the native CLI and WSL at runtime.
 
-## Правила подключения
+| Provider | Responsibility |
+| --- | --- |
+| [DesktopProvider](../src/desktop.rs) | Window controls, settings directory, GPU probe, browser, terminal and file dialogs. |
+| [DockerProvider](../src/docker/provider.rs) | CLI discovery, connection label, build paths and delivery of environment variables. |
+| [ProcessProvider](../src/process/provider.rs) | Start the CLI, read stdout and stderr, and stop a Unix process group or a Windows job. The shared [Job](../src/process.rs) enforces timeouts. |
+| [StorageProvider and EnvFileProvider](../src/platform/storage.rs) | Create private exports, discard incomplete archives and manage Docker’s environment input. |
+| [HostProvider](../src/telemetry.rs) | Report CPU and memory only when the engine runs on the host. On macOS, the app shows Docker’s container stats and omits Mac host metrics. |
+| [ShortcutProvider](../src/zoom/shortcuts.rs) | Match Winit key events to Slint shortcut hints. Use Command on macOS and Control on Linux and Windows. |
 
-- Перед отправкой работы в пул захватывайте `docker::snapshot()`. Все запросы одной операции выполняйте внутри `snapshot.run(...)`. Новое подключение становится текущим только после успешного запроса к движку.
-- Вызовы Docker получают команду через `docker::command()`. Для опций сборки и запуска используется провайдер того же подключения. В частности, под Windows сборка через WSL требует преобразования пути к каталогу и передачи переменных через стандартный ввод.
-- Путь внутри контейнера и путь на стороне движка сохраняют синтаксис своей среды. Адаптеры ОС работают только с ресурсами машины, на которой запущено приложение.
-- Код выбора платформы размещайте в модулях провайдеров. Исключения составляют метаданные исполняемого файла, сборка, упаковка и платформенные тесты.
-- Отмена завершает локальный процесс CLI и подконтрольные ему процессы. Операция на удалённом движке или внутри WSL может продолжаться. Перед повторным запуском обновите состояние.
+## Adding a Docker operation
 
-## Проверка
+1. Capture `docker::snapshot()` before queuing work. Run every request in that operation inside `snapshot.run(...)`. A context switch takes effect only after the new engine responds.
+2. Use `docker::command()` for the CLI. Take build paths and environment input from the same provider. WSL translates local paths with `wslpath` and passes variables over stdin.
+3. Keep container and engine paths in their original format. Apply host conventions only to local files.
+4. After cancellation, refresh before retrying. Stopping the local CLI can leave the operation running in WSL or on a remote engine.
 
-На Linux и Windows выполните `cargo test --locked` и `cargo clippy --locked --all-targets -- -D warnings`. Для дополнительной проверки с реальным локальным Docker и Buildx на Windows выполните в PowerShell
+Keep OS-specific code in provider modules, platform tests, build scripts, packaging and executable metadata.
+
+## Tests
+
+Run on Linux, macOS or Windows.
+
+```sh
+cargo test --locked
+cargo clippy --locked --all-targets -- -D warnings
+```
+
+The optional checks below read a live local engine with Buildx history support. They leave Docker resources and the default context unchanged.
+
+On **Windows**, run the test in PowerShell. It checks the Windows CLI first. Set `CV_TEST_WSL` to also test a distribution. Use its actual name.
 
 ```powershell
 $env:CV_TEST_WSL = 'Ubuntu-24.04'
 cargo test --locked --test windows -- --ignored
 ```
 
-Тест читает данные разделов через Windows CLI, затем через указанный дистрибутив. Без переменной проверяется только Windows CLI. Тест не меняет ресурсы Docker или контекст по умолчанию. Остальные замечания перечислены в [техническом долге](technical-debt.md).
+On **macOS**, the test compares the active context before and after the requests.
+
+```sh
+cargo test --locked --test macos -- --ignored
+```
+
+To test Finder-style CLI discovery, run the test executable printed by Cargo with `--ignored` and `PATH=/usr/bin:/bin:/usr/sbin:/sbin`.

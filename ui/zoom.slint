@@ -18,7 +18,7 @@ export component ZoomTrigger inherits Rectangle {
         font-family: Theme.mono; font-size: 11px; font-weight: 500;
         horizontal-alignment: center;
     }
-    Tooltip { text: @markdown("Interface zoom · Ctrl + / −\n\nCtrl+0 to reset"); }
+    Tooltip { text: @markdown("Interface zoom · \{View.shortcut-modifier} + / −\n\n\{View.shortcut-modifier}+0 to reset"); }
     hit := TouchArea { enabled: root.enabled; mouse-cursor: pointer; clicked => { View.dialog = "zoom"; } }
 }
 
@@ -57,7 +57,7 @@ export component ZoomPicker inherits FocusScope {
             padding: 5px; spacing: 2px;
             Label {
                 height: 21px; horizontal-alignment: center; font-size: 10.5px; color: Theme.muted;
-                text: "Ctrl + wheel   ·   Ctrl+0 reset";
+                text: "\{View.shortcut-modifier} + wheel   ·   \{View.shortcut-modifier}+0 reset";
             }
             Rectangle { height: 1px; background: Theme.subtle; }
             for percent[i] in root.presets: Rectangle {
@@ -79,12 +79,12 @@ export component ZoomPicker inherits FocusScope {
             HorizontalLayout {
                 height: 31px; padding-left: 3px; padding-right: 3px; spacing: 4px; cross-axis-alignment: center;
                 ZoomKey {
-                    width: 56px; label: "Reset"; tip: "Reset zoom · Ctrl+0";
+                    width: 56px; label: "Reset"; tip: "Reset zoom · \{View.shortcut-modifier}+0";
                     enabled: View.zoom != 100; clicked => { root.choose(100); }
                 }
                 Rectangle { width: 1px; height: 15px; background: Theme.line; }
                 ZoomKey {
-                    label: "−"; tip: "Zoom out · Ctrl+−"; enabled: View.zoom > 75;
+                    label: "−"; tip: "Zoom out · \{View.shortcut-modifier}+−"; enabled: View.zoom > 75;
                     clicked => { View.change-zoom(View.zoom - 10); }
                 }
                 Label {
@@ -92,7 +92,7 @@ export component ZoomPicker inherits FocusScope {
                     font-weight: 600; horizontal-alignment: center;
                 }
                 ZoomKey {
-                    label: "+"; tip: "Zoom in · Ctrl++"; enabled: View.zoom < 150;
+                    label: "+"; tip: "Zoom in · \{View.shortcut-modifier}++"; enabled: View.zoom < 150;
                     clicked => { View.change-zoom(View.zoom + 10); }
                 }
             }

@@ -1,77 +1,72 @@
-# Builds в ContainerViewer
+# Build data
 
-Разбор [классического интерфейса Builds в Docker Desktop](https://docs.docker.com/desktop/use-desktop/builds/) и источников для Docker Engine с BuildKit. В ContainerViewer список и инспектор работают с историей выбранного сборщика через Docker CLI.
+[Русский](builds.ru.md) · [User guide](guide.md)
 
-## Шесть снимков и пять представлений
+**Builds** reads BuildKit history through Docker Buildx. It uses the builder tied to the window’s Docker context. A separate builder selected in your shell may show different records.
 
-| Снимок | Представление | Какой вопрос решает |
-| --- | --- | --- |
-| 1 | Active builds | Какие сборки выполняются, на каком сборщике и сколько известных шагов завершилось? |
-| 2 и 3 | Info, верх и низ одной вкладки | Что именно собрали, куда ушло время, какие образы использовали и что получили на выходе? |
-| 4 | Source | Какие инструкции Dockerfile использовались в этой сборке? При ошибке полезен переход к проблемной строке. |
-| 5 | Logs | Какой шаг занял время или завершился ошибкой, какие команды выполнились и что они вывели? |
-| 6 | History | Как этот запуск выглядит на фоне других запусков той же цели? |
+**Active builds** shows progress. **Build history** lists finished runs across targets. Select a running build to open **Logs**, or a finished one to open **Info**. **History** inside a build compares runs of the same target.
 
-Общий список Build history охватывает разные цели. Вкладка History в инспекторе показывает серию сопоставимых запусков. График включает до 30 запусков вместе с выбранным.
+## Check a record from the terminal
 
-## Проверка на реальных данных
-
-Проверены три окружения с Buildx 0.35.0, 0.39.0 и 0.39.1. Список вернул 50, 50 и 15 записей соответственно. Это размер выборки. Во время проверки выполняющихся сборок в ней не было. Поток событий выполняющейся сборки проверен на синтетических данных в изолированной сессии Xvfb. Для каждого окружения проверены JSON, обычный вывод сборщика и наличие исходника в provenance на примере успешной записи.
-
-Для запуска со снимков 2–6 совпали длительность 46,201 с, 23 уникальных шага и 14 попаданий в кэш (60,9%). В истории есть Dockerfile из 41 строки, три зависимости, один аргумент, ссылка на Git и ревизия. Получены дескриптор OCI-индекса на 856 байт, тег и трассировка. Размер индекса относится к JSON-документу. Для оценки размера образа на диске он не подходит.
-
-Время шага экспорта составило 45,092 с, около 97,6% длительности сборки. Внутри него 31,968 с занял экспорт слоёв. Сумма длительностей шагов составила 46,758 с. Два или больше шагов пересекались примерно 0,247 с. Это расчёт по интервалам вершин с отметками начала и конца. В верхней части списка нашлись два из четырёх запусков со снимка 6. Для воспроизведения графика целиком нужна более глубокая история.
-
-## Получение данных
-
-Работаем в Docker-контексте и со сборщиком, которые выбраны для окна. В примерах предполагается, что они заданы в окружении. Внутренний ключ включает контекст и полный ref вида builder/node/id. В переменную ID передаётся последняя часть ref. При совпадении коротких ID узлов нужна однозначная привязка к узлу.
+Use the same Docker context and builder as the app. Run the first command, then set `ID` to the last part of the `builder/node/id` reference. For the last command, set `DIGEST` to the provenance attachment digest for the platform you want.
 
 ```sh
 docker buildx history ls --format json --no-trunc
 docker buildx history inspect --format json -- "$ID"
 docker buildx history logs --progress plain -- "$ID"
 docker buildx history logs --progress rawjson -- "$ID"
-docker buildx history inspect attachment --type provenance "$ID"
-docker buildx history inspect attachment "$ID" "$DIGEST"
+docker buildx history inspect attachment -- "$ID" "$DIGEST"
 ```
 
-### История и активные сборки
+ContainerViewer keeps the full reference. If two nodes report the same ID, the app disables inspection and deletion for those records. Only finished records in the main list qualify for bulk deletion.
 
-[Список Buildx](https://github.com/docker/buildx/blob/v0.39.1/commands/history/ls.go) отдаёт по одному JSON-объекту на строку. На проверенных завершённых записях доступны `ref`, `name`, `status`, `created_at`, `completed_at`, `total_steps`, `completed_steps`, `cached_steps`. Для активных записей есть статус Running. Имя сборщика берём из ref, целевые платформы из inspect. Архитектура хоста может отличаться от целевой. На обычном Docker Engine колонка Build Cloud user не нужна.
+## Info and Inspect
 
-Счётчики [записываются при завершении](https://github.com/moby/buildkit/blob/v0.35.1/solver/llbsolver/history.go). Для обновления прогресса приложение читает поток rawjson из history logs. Знаменатель показывает число обнаруженных шагов, поэтому может расти. При отсутствии данных выводится прочерк. В списке одновременно читаются до четырёх потоков и отдельно поток открытой записи. При смене контекста или выходе из раздела фоновые чтения отменяются. Приложение обращается только к выбранному сборщику, поскольку [Buildx может запустить их](https://github.com/docker/buildx/releases/tag/v0.26.0).
+**Info** shows the target platform, revision, build arguments, dependencies and outputs when available. **Inspect** shows the underlying JSON. Review it before sharing. Even arguments hidden in **Info** can appear there in plain text.
 
-### Info и результаты
+- The list runs up to two metadata queries at a time. Only the selected, finished build triggers a [history export](https://docs.docker.com/reference/cli/docker/buildx/history/export/).
+- The app reads the archive in memory, verifies the record ID and matches image tags to outputs by exporter index. The size of an OCI index measures the JSON file. Use **Images** to check image size.
+- **Trace (exported)** describes the trace in the archive. Buildx can rewrite it during export, changing its size and digest. If export fails, basic inspection still works.
 
-[Inspect](https://github.com/docker/buildx/blob/v0.39.1/commands/history/inspect.go) даёт Status, StartedAt, CompletedAt, Duration в наносекундах, NumTotalSteps, NumCompletedSteps, NumCachedSteps, Platform, Target, Dockerfile, VCSRepository, VCSRevision, BuildArgs, Labels, NamedContexts, Materials и Attachments при наличии. В фоновом режиме выполняется до двух запросов метаданных для списка. Экспорт запрашивается только для выбранной завершённой записи. В ссылках Git скрываются реквизиты, значения аргументов раскрываются по одному. Значения могут быть конфиденциальными.
+## Source and Error
 
-У Materials есть URI и Digests. Для нескольких платформ обращаться к конкретному [вложению provenance](https://docs.docker.com/reference/cli/docker/buildx/history/inspect/attachment/) по его digest или платформе. В SLSA v1 зависимости находятся в `buildDefinition.resolvedDependencies`, в v0.2 в `materials`. Учитывать доступные uri, digest и platform. Для output использовать тип, digest и платформу вложения. Отсутствующее поле обозначать прочерком.
+`inspect` returns the Dockerfile path. **Source** shows the text saved at build time. ContainerViewer looks for the file in the selected platform’s [provenance attachment](https://docs.docker.com/reference/cli/docker/buildx/history/inspect/attachment/). If the archive lacks that attachment, it requests it by digest.
 
-Для размеров, тегов и trace доступен BuildHistoryRecord. Успешно проверен [экспорт одной записи](https://docs.docker.com/reference/cli/docker/buildx/history/export/) командой `docker buildx history export "$ID"` в канал, без записи на диск. Читать tar с лимитами объёма и числа элементов, без распаковки путей. По index.json и манифесту найти config с типом `application/vnd.buildkit.historyrecord.v0`. У результата есть Result.Results по индексам экспортёров, Results по платформам, Attestations, trace и дескрипторы с media_type, digest и size. Для image-экспорта сопоставлять непустые имена Exporters[i].Attrs.name с результатом того же экспортёра, исключая служебное значение *. Проверять наличие результата. [При экспорте Buildx обрабатывает trace](https://github.com/docker/buildx/blob/v0.39.1/util/desktop/bundle/export.go), поэтому его размер и digest могут измениться. Исходный дескриптор доступен через ListenBuildHistory.
+The app decodes `source.infos[].data` from Base64 in BuildKit metadata. It tries the full path first, then a unique filename. If the file is missing, **Source unavailable** appears. The app never substitutes a local copy that may have changed.
 
-### Source и ошибки
+For multi-platform builds, dependencies come from the selected attestation’s `buildDefinition.resolvedDependencies` (SLSA v1) or `materials` (v0.2). For single-platform builds, `inspect` can also supply `Materials`.
 
-В inspect поле Dockerfile содержит путь. Для исторического текста искать подходящий filename в сохранённом [provenance BuildKit](https://github.com/moby/buildkit/blob/v0.35.1/solver/llbsolver/provenance/types/types.go). Для проверенного SLSA v1 это `runDetails.metadata.buildkit_metadata.source.infos[].data` в Base64. В старой схеме возможен путь `metadata["https://mobyproject.org/buildkit@v1#metadata"].source.infos[]`. У аттестации в оболочке in-toto сначала выбрать predicate. Для нескольких источников сопоставить имя и платформу.
+On failure, **Error** replaces **Source**. It shows the error message and any excerpt or line number the builder saved.
 
-Если сборщик не сохранил исходник, на вкладке появляется Source unavailable. Чтение текущего файла с диска может вернуть уже изменённый Dockerfile. При ошибке доступны Error.Message, фрагмент Error.Sources при наличии и переход в Logs. Успешный результат и вложения могут отсутствовать.
+## Logs and timing
 
-### Logs и расчёт времени
+**Stages** groups events by step digest and tracks transfers within each step. The list follows up to four active builds, plus the open build. As BuildKit discovers steps, the total can grow. Leaving **Builds** or switching contexts stops the readers.
 
-В режиме Plain text приложение использует [текстовый вывод Buildx](https://docs.docker.com/reference/cli/docker/buildx/history/logs/). На всех трёх системах JSON событий поступал в stderr. [Buildx направляет туда прогресс](https://github.com/docker/buildx/blob/v0.39.1/commands/history/logs.go), поэтому наличие stderr само по себе не означает ошибку. Учитывать код выхода, неполные строки и диагностические сообщения.
+**Plain text** shows [Buildx output](https://docs.docker.com/reference/cli/docker/buildx/history/logs/). Buildx writes progress to stderr even on success. Check the exit status when diagnosing a failure. Search and copy include collapsed steps.
 
-В режиме Stages приложение группирует [события SolveStatus](https://github.com/moby/buildkit/blob/v0.35.1/client/graph.go) по digest вершины и связывает подоперации по паре vertex и id. Байты stdout и stderr декодируются из Base64 и собираются в строки с учётом границ блоков. Поиск и копирование используют полный загруженный снимок. Сворачивание шагов меняет только видимые диапазоны строк.
+| Metric | Meaning |
+| --- | --- |
+| Elapsed | Wall time from start to finish or now. |
+| Step time | Sum of measured step durations. Overlapping steps can push it above elapsed time. It does not measure CPU use. |
+| Parallel | Time with at least two overlapping steps, calculated from completed intervals. |
+| Cached | Cache hits divided by the total step count. Skipped steps do not count as hits. |
+| Build / Export | Export intervals count once, even when they overlap. Build covers the remaining time. Click a segment to find its longest measured step in Logs. |
 
-В Stages объём текста ограничен 32 МиБ и 250 000 строками, одно событие JSON ограничено 8 МиБ. В Plain text предел вывода составляет 32 МиБ на поток, отображается до 250 000 строк. Поиск показывает до 50 000 совпадений. Для экспорта действуют отдельные пределы в 32 МиБ, 64 МиБ после распаковки gzip и 1024 записи tar. Пути из архива не распаковываются на диск.
+For example, one build took 46.2 seconds with 14 of 23 steps cached. Export accounted for 45.1 seconds, including 32 seconds to export layers. Adding those 32 seconds again would double-count the transfer.
 
-* Прошедшее время берём из Duration или разницы завершения и старта. Сумма длительностей уникальных шагов может быть больше из-за параллельности. В [документации Docker](https://docs.docker.com/desktop/use-desktop/builds/#build-timing) накопленное время описано как CPU time. В интерфейсе сумму интервалов следует назвать Step time, поскольку по ней нельзя измерить загрузку CPU.
-* Долю кэша считать по cached_steps / total_steps при положительном знаменателе. Для потока учитывать одну вершину один раз и исключать skipped из попаданий в кэш.
-* Оценку параллельности даёт сумма отрезков, где активно хотя бы две уникальные вершины. Вложенные операции передачи и экспорта нельзя прибавлять второй раз. Из отсутствия событий нельзя заключить, что процессор простаивал.
-* Полоса Build и Export показывает время вне экспорта и объединение интервалов экспорта. Сегменты появляются при наличии измерений. При щелчке открывается самый долгий измеренный шаг группы.
+## History
 
-### History и навигация
+ContainerViewer matches the builder, build name, repository, Dockerfile, target and platforms within a Docker context. If both records lack a repository, their build context paths must match and be nonempty. Revisions and worker nodes can differ.
 
-Приложение сопоставляет запуски по Docker-контексту, сборщику, имени сборки, репозиторию, Dockerfile, target и набору платформ. Если репозиторий неизвестен, используется непустой путь контекста. Разные ревизии можно сравнивать. Совпадения одного имени недостаточно. Это критерии ContainerViewer, точный алгоритм Docker Desktop публично не описан.
+The chart shows up to 30 runs including the selected one, oldest first. Bars show duration. The green strip below each bar shows the cache hit rate. The dashed line marks the median of known durations. The table lists newest first. Click a bar or row to select another run. Double-click a bar to open that build.
 
-При открытии History для полного списка из 50 записей запрашивается до пяти дополнительных страниц через фильтр `startedAt<…`. В них проверяются метаданные до 30 кандидатов того же сборщика с совпадающим именем. В проверенной выборке из 134 записей на трёх страницах нашлись все четыре запуска со снимка. Если фильтр недоступен или история удалена, сравнение охватывает только найденные записи. Дополнительные страницы не включаются в массовое удаление.
+With at least 50 records in the main list, the app requests up to five older pages using `startedAt<…` and inspects up to 30 candidates with the same builder and name. If the builder ignores the filter or has discarded records, the comparison covers only the runs it found.
 
-На графике запуски расположены от ранних к поздним, в таблице от новых к старым. Время и доля кэша отображаются отдельно. Пунктир показывает медиану известных длительностей. Переключение записи на графике или в таблице сохраняет вкладку History. Доступ к полному JSON остаётся во вкладке Inspect.
+## Limits
+
+| Data | Limit |
+| --- | --- |
+| Stages | 32 MiB of log text or 250,000 lines, 8 MiB per JSON event |
+| Plain text | 32 MiB per stream, 250,000 displayed lines |
+| Search | First 50,000 matches |
+| History export | 32 MiB compressed, 64 MiB after gzip decompression, 1,024 tar entries |

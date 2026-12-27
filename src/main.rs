@@ -431,6 +431,8 @@ fn main() -> anyhow::Result<()> {
     renderer::select()?;
     let ui = AppWindow::new()?;
     desktop::provider().register()?;
+    ui.global::<View>()
+        .set_native_window_controls(desktop::provider().native_window_controls());
     if container_viewer::platform::storage::provider()
         .cleanup_env()
         .is_err()
