@@ -2,6 +2,7 @@ import { ListView, Spinner } from "std-widgets.slint";
 import { Theme } from "theme.slint";
 import { View } from "state.slint";
 import { Label, Field } from "controls.slint";
+import { PanelSurface, PanelToggle, PanelHeader, PanelButton, PanelFooter } from "panels.slint";
 
 export struct DiskEntry {
     name: string, id: string, active: bool, size: string,
@@ -582,83 +583,91 @@ component Details inherits Rectangle {
     }
 }
 
-component CleanupDialog inherits Rectangle {
-    private property <bool> compact: self.height < 420px || self.width < 535px;
-    private property <length> line-height: compact ? 19px : 24px;
-    private property <length> dialog-height: (compact ? 136px : 174px) + DiskState.count * line-height
-        + (DiskState.volumes ? (compact ? 56px : 72px) : 0px);
-    background: #0b14245c;
-    TouchArea { clicked => { DiskState.stage = 0; } }
-    Rectangle {
-        width: min(510px, parent.width - 24px);
-        height: root.dialog-height;
-        background: Theme.panel;
-        border-width: 1px; border-color: Theme.strong; border-radius: 5px;
-        drop-shadow-blur: 20px;
-        drop-shadow-offset-y: 4px;
-        drop-shadow-color: #0002;
-        TouchArea {}
-        VerticalLayout {
-            padding: root.compact ? 12px : 18px;
-            HorizontalLayout {
-                height: 26px; spacing: 9px;
-                Image {
-                    source: @image-url("icons/triangle-alert.svg"); width: 18px; height: 18px;
-                    colorize: Theme.red; cross-axis-self-alignment: center;
+component CleanupItem inherits Label {
+    height: 20px;
+    font-size: 11.5px;
+    in property <string> description;
+    text: "•  " + description;
+}
+
+export component CleanupDialog inherits FocusScope {
+    in property <length> status-height;
+    function cancel() {
+        DiskState.acknowledged = false;
+        DiskState.stage = 0;
+    }
+
+    // Enter on Reclaim must never carry over to the destructive action.
+    init => { self.focus(); }
+    capture-key-pressed(e) => {
+        if e.text == Key.Escape { root.cancel(); return accept; }
+        if (e.text == Key.Return || e.text == Key.Space) && e.repeat { return accept; }
+        if e.text == Key.Tab || e.text == Key.Backtab {
+            if e.modifiers.shift || e.text == Key.Backtab {
+                if delete-key.has-focus { cancel-key.focus(); }
+                else if cancel-key.has-focus && DiskState.volumes { acknowledgment.focus(); }
+                else if delete-key.enabled { delete-key.focus(); }
+                else { cancel-key.focus(); }
+            } else {
+                if acknowledgment.has-focus { cancel-key.focus(); }
+                else if cancel-key.has-focus && delete-key.enabled { delete-key.focus(); }
+                else if DiskState.volumes { acknowledgment.focus(); }
+                else { cancel-key.focus(); }
+            }
+            return accept;
+        }
+        reject
+    }
+
+    TouchArea { clicked => { root.cancel(); } scroll-event(_) => { accept } }
+    PanelSurface {
+        width: min(430px, root.width - 24px);
+        height: content.preferred-height;
+        // Keep Delete above the Reclaim button, even on a double click at 150% zoom.
+        y: max(0px, min((root.height - self.height) / 2, root.height - self.height - 40px - root.status-height));
+        accessible-role: form; accessible-label: "Confirm disk cleanup";
+        content := VerticalLayout {
+            padding: 1px;
+            PanelHeader { title: "Permanently delete resources?"; close => { root.cancel(); } }
+            Rectangle { height: 1px; background: Theme.line; }
+            VerticalLayout {
+                padding-left: 12px; padding-right: 12px;
+                padding-top: 8px; padding-bottom: 8px;
+                Label {
+                    height: 24px; font-size: 12px;
+                    text: "Docker will remove all matching resources. This cannot be undone.";
                 }
-                Label { text: "Permanently delete resources?"; font-size: 15px; font-weight: 650; horizontal-stretch: 1; }
-            }
-            Label {
-                text: "Docker will remove all matching resources. This cannot be undone.";
-                height: root.compact ? 26px : 32px; font-size: 12px;
-            }
-            if DiskState.containers: Label { text: "•  Stopped containers and their writable layers"; height: root.line-height; }
-            if DiskState.dangling: Label { text: "•  Dangling images only"; height: root.line-height; }
-            if DiskState.images: Label { text: "•  All unused images, including tagged and dangling images"; height: root.line-height; }
-            if DiskState.cache: Label { text: "•  Unused build cache"; height: root.line-height; }
-            if DiskState.volumes: Label { text: "•  All unused volumes, including named volumes"; height: root.line-height; }
-            if DiskState.volumes: Label {
-                color: Theme.red; font-weight: 550; font-size: 12px;
-                text: "This can permanently erase databases and other saved data."; height: root.compact ? 24px : 34px;
-            }
-            if DiskState.volumes: Hit {
-                height: root.compact ? 32px : 38px;
-                background: self.hover ? Theme.hover : Theme.alt;
-                accessible-role: checkbox;
-                accessible-label: "I understand all data in unused volumes will be lost.";
-                accessible-checkable: true;
-                accessible-checked: DiskState.acknowledged;
-                clicked => { DiskState.acknowledged = !DiskState.acknowledged; }
-                HorizontalLayout {
-                    spacing: 8px; padding-left: 8px;
-                    Rectangle {
-                        width: 14px; height: 14px; cross-axis-self-alignment: center;
-                        border-width: 1px; border-radius: 3px;
-                        border-color: DiskState.acknowledged ? Theme.accent : Theme.muted;
-                        background: DiskState.acknowledged ? Theme.accent : Theme.input;
-                        if DiskState.acknowledged: Image {
-                            source: @image-url("icons/check.svg"); width: 12px; height: 12px; colorize: white;
-                        }
-                    }
-                    Label { text: "I understand all data in unused volumes will be lost."; font-size: 12px; font-weight: 550; }
+                if DiskState.containers: CleanupItem { description: "Stopped containers and their writable layers"; }
+                if DiskState.dangling: CleanupItem { description: "Dangling images only"; }
+                if DiskState.images: CleanupItem { description: "All unused images, including tagged and dangling images"; }
+                if DiskState.cache: CleanupItem { description: "Unused build cache"; }
+                if DiskState.volumes: CleanupItem { description: "All unused volumes, including named volumes"; }
+                if DiskState.volumes: Label {
+                    height: 26px; font-size: 11.5px; font-weight: 550; color: Theme.red;
+                    text: "This can permanently erase databases and other saved data.";
+                }
+                acknowledgment := PanelToggle {
+                    visible: DiskState.volumes; enabled: DiskState.volumes;
+                    height: DiskState.volumes ? 30px : 0px; inset: 0px;
+                    label: "I understand all data in unused volumes will be lost.";
+                    checked: DiskState.acknowledged;
+                    toggle => { DiskState.acknowledged = !DiskState.acknowledged; }
                 }
             }
-            Label { text: "Estimated space reclaimed · " + DiskState.estimate; color: Theme.muted; font-size: 12px; }
-            HorizontalLayout {
-                height: 26px; spacing: 10px;
-                // Keep the destructive button away from the underlying Reclaim button.
-                if !root.compact: Rectangle {}
-                Action {
-                    width: 86px; label: "Cancel";
-                    clicked => { DiskState.acknowledged = false; DiskState.stage = 0; }
+            Rectangle { height: 1px; background: Theme.line; }
+            PanelFooter {
+                Label {
+                    text: "Estimated savings · " + DiskState.estimate;
+                    color: Theme.muted; font-size: 11.5px; horizontal-stretch: 1;
                 }
-                Action {
-                    width: 161px; label: "Delete permanently"; danger: true;
-                    enabled: DiskState.count > 0 && !View.busy && !DiskState.busy
+                cancel-key := PanelButton { label: "Cancel"; clicked => { root.cancel(); } }
+                delete-key := PanelButton {
+                    label: "Delete permanently"; primary: true; danger: true;
+                    enabled: DiskState.stage == 2 && DiskState.count > 0 && !View.busy && !DiskState.busy
+                        && !DiskState.unavailable && DiskState.error == ""
                         && (!DiskState.volumes || DiskState.acknowledged);
                     clicked => { DiskState.prune(); }
                 }
-                if root.compact: Rectangle {}
             }
         }
     }
@@ -723,14 +732,5 @@ export component DiskUsage inherits Rectangle {
             single-pane: root.width < 755px || root.height < 440px;
         }
         if DiskState.loaded && DiskState.selected >= 0: Details { vertical-stretch: 1; }
-    }
-    if DiskState.stage != 0: FocusScope {
-        width: 100%; height: 100%;
-        init => { self.focus(); }
-        key-pressed(e) => {
-            if e.text == Key.Escape { DiskState.stage = 0; return accept; }
-            reject
-        }
-        CleanupDialog { width: 100%; height: 100%; }
     }
 }

@@ -1,6 +1,7 @@
 import { Theme } from "theme.slint";
 import { View } from "state.slint";
 import { Button, Glyph, Label } from "controls.slint";
+import { PanelSurface } from "panels.slint";
 
 export component ZoomTrigger inherits Rectangle {
     in property <bool> enabled: true;
@@ -45,14 +46,10 @@ export component ZoomPicker inherits FocusScope {
         accept
     }
     TouchArea { clicked => { View.dialog = ""; } scroll-event(_) => { accept } }
-    Rectangle {
+    PanelSurface {
         width: 196px; height: content.preferred-height;
         x: clamp(root.anchor - self.width, 6px, root.width - self.width - 6px);
         y: root.height - 29px - self.height;
-        background: Theme.panel; border-width: 1px; border-color: Theme.line; border-radius: 5px;
-        drop-shadow-color: Theme.dark ? #0009 : #10192830;
-        drop-shadow-blur: 14px; drop-shadow-offset-y: 3px;
-        TouchArea {}
         content := VerticalLayout {
             padding: 5px; spacing: 2px;
             Label {

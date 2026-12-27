@@ -22,3 +22,6 @@
 - Volumes updates sizes when the disk report succeeds even if Docker cannot read the engine status.
 - After Docker reconnects, the first successful container list starts loading logs and sidebar counts even if the engine status is still updating.
 - Volumes skips the preview when the mount check finishes first. A failed sidebar request keeps the last valid volume count until it expires. CPU and memory tooltips no longer show zero capacity while Docker is connecting.
+- In Run container, pressing Enter in the image list keeps the current reference until you move to another item. Holding Enter in a single-line form no longer resubmits it after an error.
+- Disk cleanup blocks Settings until you close the confirmation. At high zoom, the Delete button stays clear of the trash icon in the Builds table.
+- In log display options, Shift+Tab starts at the last option. Clicking anywhere on a checkbox row toggles it.
