@@ -2,12 +2,10 @@ use super::{
     RunOptions,
     cli::{build_id, identifier, image_ref, run, run_with_stdin},
 };
+use crate::platform::storage::{EnvFile, EnvFileProvider};
 use anyhow::{Result, bail, ensure};
 use regex::Regex;
-use std::{
-    io::{Seek, Write},
-    sync::LazyLock,
-};
+use std::{fs::File, sync::LazyLock};
 
 fn change(args: &[&str], timeout: u64) -> Result<String> {
     let output = run(args, timeout)?;
@@ -75,7 +73,7 @@ pub fn remove_build(ref_id: &str) -> Result<String> {
     change(&["buildx", "history", "rm", "--", build_id(ref_id)?], 120)
 }
 
-pub(super) fn run_args(options: &RunOptions) -> Result<Vec<String>> {
+pub(super) fn run_args(options: &RunOptions, env_path: &str) -> Result<Vec<String>> {
     static ENV: LazyLock<Regex> =
         LazyLock::new(|| Regex::new(r"^[a-zA-Z_][0-9a-zA-Z_]*=").unwrap());
     let mut args: Vec<String> = ["container", "run", "--detach", "--pull=never"]
@@ -115,7 +113,7 @@ pub(super) fn run_args(options: &RunOptions) -> Result<Vec<String>> {
         );
     }
     if !options.env.is_empty() {
-        args.extend(["--env-file".into(), "/dev/stdin".into()]);
+        args.extend(["--env-file".into(), env_path.into()]);
     }
     for volume in &options.volumes {
         let name = identifier(&volume.name, "volume")?;
@@ -144,20 +142,46 @@ pub(super) fn run_args(options: &RunOptions) -> Result<Vec<String>> {
     Ok(args)
 }
 
-pub fn run_image(options: &RunOptions) -> Result<String> {
-    let args = run_args(options)?;
+// Keep values out of argv and do not inject them into the CLI environment
+// (DOCKER_HOST could change the target). Validate before writing any values.
+pub(super) fn with_env_file(
+    options: &RunOptions,
+    provider: &dyn EnvFileProvider,
+    run: impl FnOnce(&[&str], Option<File>) -> Result<String>,
+) -> Result<(String, bool)> {
+    let file = (!options.env.is_empty())
+        .then(|| provider.create())
+        .transpose()?;
+    let path = file
+        .as_ref()
+        .map(EnvFile::path)
+        .transpose()?
+        .unwrap_or_default();
+    let args = run_args(options, path)?;
     let argv = args.iter().map(String::as_str).collect::<Vec<_>>();
-    if options.env.is_empty() {
-        return change(&argv, 120);
+    match file {
+        Some(file) => file.with_input(&options.env, |stdin| run(&argv, stdin)),
+        None => run(&argv, None).map(|id| (id, false)),
     }
-    // Keep values out of process arguments. The anonymous file has no path
-    // for another process to replace between validation and opening it.
-    let mut input = tempfile::tempfile()?;
-    for entry in &options.env {
-        writeln!(input, "{entry}")?;
-    }
-    input.rewind()?;
-    Ok(run_with_stdin(&argv, 120, input)?.stdout.trim().to_owned())
+}
+
+pub fn run_image(options: &RunOptions) -> Result<String> {
+    Ok(run_image_with_warning(options)?.0)
+}
+
+pub fn run_image_with_warning(options: &RunOptions) -> Result<(String, Option<&'static str>)> {
+    let (id, cleanup_failed) = with_env_file(
+        options,
+        super::context::provider().env_file(),
+        |argv, stdin| match stdin {
+            Some(input) => Ok(run_with_stdin(argv, 120, input)?.stdout.trim().to_owned()),
+            None => change(argv, 120),
+        },
+    )?;
+    Ok((
+        id,
+        cleanup_failed.then_some("Do not run again. Temporary environment file cleanup failed."),
+    ))
 }
 
 pub(super) fn prune_args(kind: &str) -> Result<&'static [&'static str]> {
@@ -191,6 +215,7 @@ pub fn build_image(directory: &str, tag: &str) -> Result<String> {
     if !tag.is_empty() {
         args.extend(["--tag", image_ref(tag)?]);
     }
-    args.extend(["--", directory]);
+    let directory = super::context::provider().build_path(directory)?;
+    args.extend(["--", &directory]);
     change(&args, 7200)
 }

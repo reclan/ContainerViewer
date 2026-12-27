@@ -5,7 +5,7 @@ use slint::{ComponentHandle, GraphicsAPI, RenderingState};
 use std::{
     env,
     ffi::{CStr, c_void},
-    process::{self, Command, Stdio},
+    process::{self, Stdio},
     time::Duration,
 };
 use wait_timeout::ChildExt;
@@ -36,10 +36,11 @@ pub fn select() -> Result<()> {
 // Probe the actual Slint context in isolation so a failed or hung GL driver
 // cannot prevent startup or leave its libraries mapped in the software UI.
 fn gpu_available() -> bool {
-    let Ok(mut child) = Command::new("/proc/self/exe")
+    let Ok(mut probe) = crate::desktop::provider().probe_command() else {
+        return false;
+    };
+    let Ok(mut child) = probe
         .arg(PROBE)
-        .env_remove("XDG_ACTIVATION_TOKEN")
-        .env_remove("DESKTOP_STARTUP_ID")
         .stdin(Stdio::null())
         .stdout(Stdio::null())
         .stderr(Stdio::null())
@@ -105,6 +106,7 @@ fn accelerated(name: &str) -> bool {
             "lavapipe",
             "software",
             "basic render driver",
+            "gdi generic",
         ]
         .iter()
         .any(|cpu| name.contains(cpu))
@@ -125,6 +127,7 @@ mod tests {
             "zink (lavapipe)",
             "Software Rasterizer",
             "Microsoft Basic Render Driver",
+            "GDI Generic",
         ] {
             assert!(!accelerated(name), "{name}");
         }

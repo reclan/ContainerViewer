@@ -181,7 +181,7 @@ fn disk_uses_engine_totals_and_deduplicates_image_layers() {
 
 #[test]
 fn run_command_keeps_values_as_literal_arguments() {
-    let args = actions::run_args(&RunOptions {
+    let options = RunOptions {
         image: "registry.local:3000/app:test".into(),
         name: "example".into(),
         ports: vec![
@@ -203,8 +203,8 @@ fn run_command_keeps_values_as_literal_arguments() {
             read_only: true,
         }],
         command: vec!["echo".into(), "hello && stop".into(), "--privileged".into()],
-    })
-    .unwrap();
+    };
+    let args = actions::run_args(&options, "container.env").unwrap();
     assert_eq!(
         args,
         [
@@ -219,7 +219,7 @@ fn run_command_keeps_values_as_literal_arguments() {
             "--publish",
             "127.0.0.1::53/udp",
             "--env-file",
-            "/dev/stdin",
+            "container.env",
             "--mount",
             "type=volume,src=data,dst=/my data,readonly,volume-nocopy",
             "--",
@@ -229,6 +229,51 @@ fn run_command_keeps_values_as_literal_arguments() {
             "--privileged",
         ]
     );
+}
+
+#[test]
+fn native_env_file_is_literal_and_removed_on_success_and_error() {
+    let options = RunOptions {
+        image: "app".into(),
+        env: vec!["DOCKER_HOST=secret".into(), "TEXT= a=b $HOME ☃ ".into()],
+        command: vec!["--env-file".into(), "untouched".into()],
+        ..Default::default()
+    };
+    for fail in [false, true] {
+        let mut named_file = None;
+        let mut called = false;
+        let result = actions::with_env_file(
+            &options,
+            crate::platform::storage::native_env(),
+            |args, stdin| {
+                called = true;
+                let index = args.iter().position(|s| *s == "--env-file").unwrap();
+                let path = std::path::Path::new(args[index + 1]);
+                assert!(!args.iter().any(|s| s.contains("DOCKER_HOST=secret")));
+                assert!(args.ends_with(&["--", "app", "--env-file", "untouched"]));
+                let contents = match stdin {
+                    Some(input) => std::io::read_to_string(input)?,
+                    None => {
+                        assert!(path.is_absolute());
+                        assert!(std::fs::OpenOptions::new().write(true).open(path).is_err());
+                        assert!(std::fs::remove_file(path).is_err());
+                        named_file = Some(path.to_owned());
+                        std::fs::read_to_string(path)?
+                    }
+                };
+                assert_eq!(contents, "DOCKER_HOST=secret\nTEXT= a=b $HOME ☃ \n");
+                if fail {
+                    anyhow::bail!("Mock CLI error")
+                }
+                Ok("container".into())
+            },
+        );
+        assert!(called);
+        assert_eq!(result.is_err(), fail);
+        if let Some(path) = named_file {
+            assert!(!path.try_exists().unwrap());
+        }
+    }
 }
 
 #[test]
@@ -243,19 +288,19 @@ fn refuse_flags_and_host_mounts() {
         env: vec!["HOME".into()],
         ..Default::default()
     };
-    assert!(actions::run_args(&options).is_err());
+    assert!(actions::run_args(&options, "container.env").is_err());
     options.env = vec!["VAR=x\nHOME".into()];
-    assert!(actions::run_args(&options).is_err());
+    assert!(actions::run_args(&options, "container.env").is_err());
     options.env.clear();
     options.volumes.push(RunVolume {
         name: "/tmp".into(),
         destination: "/data".into(),
         read_only: true,
     });
-    assert!(actions::run_args(&options).is_err());
+    assert!(actions::run_args(&options, "container.env").is_err());
     options.volumes[0].name = "cache".into();
     options.volumes[0].destination = "/data,type=bind".into();
-    assert!(actions::run_args(&options).is_err());
+    assert!(actions::run_args(&options, "container.env").is_err());
 }
 
 #[test]

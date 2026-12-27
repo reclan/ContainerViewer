@@ -5,7 +5,7 @@ use chrono::{DateTime, SecondsFormat};
 use regex::Regex;
 use serde_json::Value;
 use std::{
-    process::{Command, Stdio},
+    process::{Command, ExitStatus, Stdio},
     sync::LazyLock,
     time::Duration,
 };
@@ -44,14 +44,13 @@ pub(super) fn diagnostic(stderr: &str) -> String {
     .collect()
 }
 
-fn execute(
+pub(super) fn capture(
     mut command: Command,
     args: &[&str],
     seconds: u64,
-    allow_vanished: bool,
     stdin: Stdio,
     cancelled: impl Fn() -> bool,
-) -> Result<Output> {
+) -> Result<(ExitStatus, Vec<u8>, Vec<u8>)> {
     ensure!(!cancelled(), "Docker request cancelled");
     let mut job = Job::spawn(
         command
@@ -74,7 +73,18 @@ fn execute(
         );
         stream.extend_from_slice(data);
     }
-    let status = job.wait(cancelled)?;
+    Ok((job.wait(cancelled)?, stdout, stderr))
+}
+
+fn execute(
+    command: Command,
+    args: &[&str],
+    seconds: u64,
+    allow_vanished: bool,
+    stdin: Stdio,
+    cancelled: impl Fn() -> bool,
+) -> Result<Output> {
+    let (status, stdout, stderr) = capture(command, args, seconds, stdin, cancelled)?;
     let decode = |bytes| {
         String::from_utf8(bytes)
             .unwrap_or_else(|err| String::from_utf8_lossy(err.as_bytes()).into_owned())
@@ -97,7 +107,7 @@ fn execute(
 // This one discovery call must be unbound. It never reaches the daemon.
 pub(super) fn active_context() -> Result<String> {
     Ok(execute(
-        Command::new("docker"),
+        super::context::unbound_command()?,
         &["context", "show"],
         10,
         false,
@@ -271,6 +281,7 @@ pub(super) fn build_id(value: &str) -> Result<&str> {
 mod tests {
     use super::*;
 
+    #[cfg(unix)]
     #[test]
     fn large_pipes_drain_concurrently_through_eof() {
         let data = execute(
@@ -284,6 +295,7 @@ mod tests {
         assert!(data.stderr.ends_with("error"));
     }
 
+    #[cfg(unix)]
     #[test]
     fn inherited_pipes_cannot_outlive_the_command_deadline() {
         let start = std::time::Instant::now();
@@ -312,6 +324,7 @@ mod tests {
         assert!(result.err().unwrap().to_string().contains("cancelled"));
     }
 
+    #[cfg(unix)]
     #[test]
     fn cancellation_interrupts_silent_commands_even_after_pipe_eof() {
         use std::time::Instant;

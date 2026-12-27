@@ -6,7 +6,6 @@ use anyhow::Result;
 use serde_json::Value;
 use std::{
     collections::{BTreeSet, HashMap},
-    path::Path,
     sync::Mutex,
     time::{Duration, Instant},
 };
@@ -251,14 +250,10 @@ pub fn disk_reclaimable() -> Result<u64> {
 // Mountpoints belong to the selected engine, which can be remote. Never
 // probe this machine's filesystem or assume a path below DockerRootDir.
 fn volume_parent(mount: &Value, name: &str) -> Option<String> {
-    let mount = Path::new(mount.as_str()?);
-    let volume = mount.parent()?;
-    let parent = volume.parent()?;
-    (mount.is_absolute()
-        && mount.file_name()? == "_data"
-        && volume.file_name()? == name
-        && parent.parent().is_some())
-    .then(|| parent.to_string_lossy().into_owned())
+    // These are daemon paths. A Linux path has no drive prefix on Windows.
+    let volume = mount.as_str()?.strip_suffix("/_data")?;
+    let (parent, directory) = volume.rsplit_once('/')?;
+    (directory == name && parent.starts_with('/') && parent.len() > 1).then(|| parent.to_owned())
 }
 
 impl DiskCategory {
