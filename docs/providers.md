@@ -20,6 +20,8 @@ The UI accesses the operating system through providers. Most are selected at com
 3. Keep container and engine paths in their original format. Apply host conventions only to local files.
 4. After cancellation, refresh before retrying. Stopping the local CLI can leave the operation running in WSL or on a remote engine.
 
+For replaceable reads, keep a `docker::ReadSlot` in the view state. Call `replace()` before queuing the job and wrap the worker's read in `ticket.run(...)`. A new ticket cancels the previous CLI read, including nested inspection batches. Check the request revision when applying the result. Keep mutations, terminal launches and shared discovery outside the cancellation scope.
+
 Keep OS-specific code in provider modules, platform tests, build scripts, packaging and executable metadata.
 
 ## Tests

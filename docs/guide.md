@@ -51,11 +51,13 @@ Click a container to open its details. Drag the divider to resize the pane or do
 - **Inspect** hides environment values. Click the eye to show or hide one. **The full JSON includes all values.** Check JSON, logs and files for secrets before sharing.
 - **Exec** runs `docker exec -it`. Choose a shell installed in the image. Use a named context if `DOCKER_HOST` contains credentials or a query string.
 - **Files** previews text files up to 1 MiB in running Linux containers with `/bin/sh`, `stat` and `head`.
-- **Stats** shows container metrics. Network and disk rates need two samples. Totals above the table come from `docker stats`. Host metrics are unavailable on macOS or when the app cannot verify a local engine.
+- **Stats** shows container metrics. Network and disk rates need two samples. Totals above the table come from `docker stats`. The app samples these metrics only while **Containers** is open. After a long gap, the charts start a new series. Host metrics are unavailable on macOS or when the app cannot verify a local engine.
 
 ## Logs
 
 Open **Logs** for a time-ordered view across containers. Press **/** or click **Log filters** to select containers, time range, stream and line limit. Increase the limit for busy containers. For one container, open **Containers → Logs** and click the funnel. You can pause updates and export filtered lines to a new private file.
+
+Container logs keep up to 100,000 lines and 32 MiB of text in total. If either limit is reached, the viewer warns you and keeps recent lines from each container. Search, filters and export use only the retained lines. Select fewer containers or narrow the time range to focus on a busy service.
 
 Search works the same way in individual container logs, combined logs and build logs.
 

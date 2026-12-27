@@ -9,7 +9,7 @@ use std::{
     env,
     ffi::OsString,
     process::Command,
-    sync::{Arc, LazyLock, Mutex, OnceLock},
+    sync::{Arc, LazyLock, Mutex, OnceLock, Weak},
 };
 
 // Distinguish a direct host from a named context literally called DOCKER_HOST.
@@ -40,14 +40,62 @@ impl Default for Session {
 }
 
 pub(super) fn provider() -> Arc<dyn DockerProvider> {
-    snapshot().0.provider.clone()
+    snapshot().session.provider.clone()
+}
+
+/// A UI owner keeps the sole strong reference to the latest read. Superseding
+/// it or dropping the owner only signals cancellation, never waits on a worker.
+#[derive(Default)]
+pub struct ReadSlot(Option<Arc<()>>);
+
+impl ReadSlot {
+    pub fn replace(&mut self) -> ReadTicket {
+        ReadTicket(Arc::downgrade(self.0.insert(Arc::new(()))))
+    }
+
+    pub fn cancel(&mut self) {
+        self.0 = None;
+    }
+}
+
+#[derive(Clone)]
+pub struct ReadTicket(Weak<()>);
+
+impl ReadTicket {
+    pub fn cancelled(&self) -> bool {
+        self.0.strong_count() == 0
+    }
+
+    /// Scope the ticket to a copy of the worker's pinned snapshot. Nested
+    /// reads (including mount-owner inspection) inherit it, siblings don't.
+    pub fn run<T>(&self, task: impl FnOnce() -> Result<T>) -> Result<T> {
+        ensure!(!self.cancelled(), "Docker request cancelled");
+        let mut active = snapshot();
+        active.read = Some(self.clone());
+        let result = active.run(task);
+        ensure!(!self.cancelled(), "Docker request cancelled");
+        result
+    }
+}
+
+pub(super) fn read_cancelled() -> bool {
+    ACTIVE.with_borrow(|active| {
+        active
+            .as_ref()
+            .and_then(|s| s.read.as_ref())
+            .is_some_and(ReadTicket::cancelled)
+    })
 }
 
 /// Capture before spawning a worker so all its commands stay on the same engine.
 #[derive(Clone)]
-pub struct Snapshot(Arc<Session>);
+pub struct Snapshot {
+    session: Arc<Session>,
+    read: Option<ReadTicket>,
+}
 
-static CURRENT: LazyLock<Mutex<Snapshot>> = LazyLock::new(|| Mutex::new(Snapshot(Arc::default())));
+static CURRENT: LazyLock<Mutex<Snapshot>> =
+    LazyLock::new(|| Mutex::new(Snapshot::from_session(Session::default())));
 static INITIAL_HOST: LazyLock<Option<OsString>> =
     LazyLock::new(|| env::var_os("DOCKER_HOST").filter(|s| !s.is_empty()));
 thread_local! {
@@ -61,15 +109,22 @@ pub fn snapshot() -> Snapshot {
 }
 
 impl Snapshot {
+    fn from_session(session: Session) -> Self {
+        Self {
+            session: Arc::new(session),
+            read: None,
+        }
+    }
+
     fn new(target: Target) -> Self {
-        Self(Arc::new(Session {
+        Self::from_session(Session {
             target: Mutex::new(Some(target)),
             ..Default::default()
-        }))
+        })
     }
 
     pub(super) fn volume_count(&self) -> &super::disk::VolumeCount {
-        &self.0.volume_count
+        &self.session.volume_count
     }
 
     /// Nested calls restore the enclosing job, even on a worker-pool unwind.
@@ -162,14 +217,14 @@ fn native_contexts() -> Result<Vec<(String, String)>> {
 /// Existing workers keep the old session, including its own metadata caches.
 pub fn switch_context(name: &str) -> Result<super::Info> {
     if let Some(provider) = providers::alternative(name)? {
-        return connect(Snapshot(Arc::new(Session {
+        return connect(Snapshot::from_session(Session {
             provider,
             target: Mutex::new(Some(Target {
                 context: Some("default".into()),
                 host: None,
             })),
             ..Session::default()
-        })));
+        }));
     }
     let target = if name.is_empty() {
         Target {
@@ -291,7 +346,7 @@ impl Target {
 fn session() -> Result<Target> {
     let selected_session = snapshot();
     let mut target = selected_session
-        .0
+        .session
         .target
         .lock()
         .unwrap_or_else(|e| e.into_inner());
@@ -315,12 +370,12 @@ pub(super) fn unbound_command() -> Result<Command> {
 
 pub fn command() -> Result<Command> {
     let snap = snapshot();
-    snap.run(|| Ok(session()?.apply(snap.0.provider.command()?)))
+    snap.run(|| Ok(session()?.apply(snap.session.provider.command()?)))
 }
 
 pub fn terminal_command() -> Result<Command> {
     let active = snapshot();
-    active.run(|| session()?.terminal(active.0.provider.command()?))
+    active.run(|| session()?.terminal(active.session.provider.command()?))
 }
 
 /// Resolve the selected CLI context without contacting the Docker Engine.
@@ -336,8 +391,8 @@ pub(super) fn description(reported: &str) -> Result<(String, String)> {
     let target = session()?;
     let name = target.name(reported);
     // Resolve the bound context only once, when the info panel first needs it.
-    let session = snapshot();
-    let endpoint = session.0.endpoint.get_or_init(|| {
+    let session = snapshot().session;
+    let endpoint = session.endpoint.get_or_init(|| {
         target.display_endpoint(name, || {
             super::cli::json(
                 &[
@@ -356,7 +411,7 @@ pub(super) fn description(reported: &str) -> Result<(String, String)> {
         })
     });
     Ok((
-        session.0.provider.label().unwrap_or(name).to_owned(),
+        session.provider.label().unwrap_or(name).to_owned(),
         endpoint.clone(),
     ))
 }
@@ -365,6 +420,42 @@ pub(super) fn description(reported: &str) -> Result<(String, String)> {
 mod tests {
     use super::*;
     use std::ffi::OsStr;
+
+    #[test]
+    fn only_the_current_read_can_start() {
+        let mut slot = ReadSlot::default();
+        let old = slot.replace();
+        let current = slot.replace();
+        assert!(old.run::<()>(|| panic!("obsolete task started")).is_err());
+        assert_eq!(current.run(|| Ok(7)).unwrap(), 7);
+        drop(slot);
+        assert!(current.cancelled());
+    }
+
+    #[test]
+    fn read_ticket_follows_the_pinned_job_and_never_leaks_to_the_next_task() {
+        let session = Snapshot::new(Target {
+            context: Some("test".into()),
+            host: None,
+        });
+        let mut slot = ReadSlot::default();
+        session.run(|| {
+            let result = slot.replace().run(|| {
+                let child = snapshot();
+                assert!(Arc::ptr_eq(&session.session, &child.session));
+                slot.cancel();
+                assert!(read_cancelled());
+                assert!(child.run(read_cancelled));
+                assert!(!session.run(read_cancelled));
+                assert!(read_cancelled());
+                Ok(())
+            });
+            assert!(result.is_err());
+            assert!(!read_cancelled());
+            assert!(Arc::ptr_eq(&snapshot().session, &session.session));
+        });
+        assert!(!read_cancelled());
+    }
 
     #[test]
     fn endpoint_labels_never_echo_unrecognized_urls_or_credentials() {

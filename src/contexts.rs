@@ -1,7 +1,9 @@
 //! Change the engine in this window only. A failed probe leaves the current UI intact.
 use crate::{
-    AppWindow, Data, DiskState, LogState, State, View, docker, engine_status, host_usage, navigate,
-    resources::model, sidebar_counts, stats, work,
+    AppWindow, Data, DiskState, LogState, State, View, docker, navigate,
+    refresh::{engine_status, host_usage, sidebar_counts},
+    resources::model,
+    stats, work,
 };
 use slint::{ComponentHandle, Model};
 

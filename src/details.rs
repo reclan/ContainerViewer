@@ -4,15 +4,12 @@ use anyhow::{Context, Result, bail, ensure};
 use chrono::{DateTime, Local};
 use serde_json::Value;
 use slint::{ComponentHandle, Model, ModelRc, VecModel};
-use std::{
-    fmt::Write,
-    rc::Rc,
-    sync::atomic::{AtomicU64, Ordering},
-    thread,
-};
+use std::{cell::RefCell, fmt::Write, rc::Rc};
 
 // Two requests can target the same page, key and tab but different directories.
-static REVISION: AtomicU64 = AtomicU64::new(0);
+thread_local! {
+    static PENDING: RefCell<docker::ReadSlot> = RefCell::default();
+}
 
 enum Content {
     Text(String),
@@ -28,17 +25,23 @@ fn load(ui: &AppWindow, task: impl FnOnce(i32, &str, &str) -> Result<Content> + 
     let page = view.get_page();
     let key = view.get_detail_key().to_string();
     let tab = view.get_tab().to_string();
-    let revision = REVISION.fetch_add(1, Ordering::Relaxed).wrapping_add(1);
+    let read = PENDING.with_borrow_mut(docker::ReadSlot::replace);
     view.set_body("Loading…".into());
-    let weak = ui.as_weak();
-    let session = docker::snapshot();
-    let generation = view.get_generation();
-    thread::spawn(move || {
-        let result = session.run(|| task(page, &key, &tab));
-        let _ = weak.upgrade_in_event_loop(move |ui| {
+    crate::work(
+        ui,
+        move || {
+            let fetch = || task(page, &key, &tab);
+            // Exec launches a user-owned terminal. Only its UI reply can go stale.
+            let result = if tab == "Exec" {
+                fetch()
+            } else {
+                read.run(fetch)
+            };
+            (read, key, tab, result)
+        },
+        move |ui, (read, key, tab, result)| {
             let view = ui.global::<View>();
-            if view.get_generation() != generation
-                || REVISION.load(Ordering::Relaxed) != revision
+            if read.cancelled()
                 || view.get_page() != page
                 || view.get_detail_key() != key.as_str()
                 || view.get_tab() != tab.as_str()
@@ -90,8 +93,8 @@ fn load(ui: &AppWindow, task: impl FnOnce(i32, &str, &str) -> Result<Content> + 
                 }
                 Err(error) => view.set_body(format!("{error:#}").into()),
             }
-        });
-    });
+        },
+    );
 }
 
 // Keep the original values out of the field model. Use row indices because
@@ -147,6 +150,7 @@ impl Environment {
 }
 
 pub fn clear_inspection(view: &View<'_>) {
+    PENDING.with_borrow_mut(docker::ReadSlot::cancel);
     view.set_inspection(Default::default());
     view.set_environment(Default::default());
     // Release both callbacks' references to this container's snapshot.
@@ -183,7 +187,6 @@ fn volume_overview(volumes: &[docker::Volume], key: &str) -> String {
 }
 
 pub fn open(ui: &AppWindow, tab: &str, volumes: &[docker::Volume]) {
-    REVISION.fetch_add(1, Ordering::Relaxed);
     let view = ui.global::<View>();
     view.set_tab(tab.into());
     view.set_files(Default::default());
