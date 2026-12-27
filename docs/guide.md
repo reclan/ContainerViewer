@@ -57,6 +57,8 @@ Click a container to open its details. Drag the divider to resize the pane or do
 
 Open **Logs** for a time-ordered view across containers. Press **/** or click **Log filters** to select containers, time range, stream and line limit. Increase the limit for busy containers. For one container, open **Containers → Logs** and click the funnel. You can pause updates and export filtered lines to a new private file.
 
+Docker collects no logs for containers that use the `none` logging driver. **Logs** skips them and marks them **Logging off** in the container list under **Log filters**.
+
 Container logs keep up to 100,000 lines and 32 MiB of text in total. If either limit is reached, the viewer warns you and keeps recent lines from each container. Search, filters and export use only the retained lines. Select fewer containers or narrow the time range to focus on a busy service.
 
 Search works the same way in individual container logs, combined logs and build logs.

@@ -10,7 +10,7 @@ import { ToolButton } from "log-controls.slint";
 export struct LogHit { row: int, start: int, end: int, run: int }
 export struct LogRun { start: int, end: int }
 export struct LogRange { first: int, count: int, raw: bool }
-export struct LogSource { id: string, name: string, selected: bool }
+export struct LogSource { id: string, name: string, selected: bool, disabled: bool }
 export struct LogEntry { stage: int, timestamp: string, stamp: string, source: string, stream: string, level: string, prefix: string, message: string }
 
 export global LogState {
@@ -26,15 +26,18 @@ export global LogState {
     in-out property <int> tail-index: 1;
     in-out property <int> stream-index;
     in-out property <int> selection-count;
-    in-out property <string> selection-label;
+    in-out property <int> available-count;
+    out property <int> disabled-count: sources.length - available-count;
+    in-out property <string> selection-label: "All containers";
     in-out property <string> error;
     in-out property <string> notice;
     in-out property <bool> active;
     in-out property <bool> build;
+    out property <bool> logging-off: active && !build && disabled-count > 0 && available-count == 0;
     in-out property <bool> tools;
     in-out property <bool> global-tools;
     out property <bool> filtered: query != "" || stream-index > 0 || time-index > 0
-        || selection-count != sources.length;
+        || selection-count != available-count;
     in-out property <bool> loading;
     in-out property <bool> paused;
     in-out property <bool> tracking: true;
@@ -64,6 +67,7 @@ export global LogState {
     }
     public function step(direction: int) { self.visit(self.hit + direction); }
     public function open-find() {
+        if self.logging-off { return; }
         self.finding = true;
         self.focus-find += 1;
     }
@@ -158,29 +162,38 @@ component LogButton inherits Rectangle {
 component LogOption inherits Rectangle {
     in property <string> label;
     in property <bool> selected;
+    in property <string> disabled-label;
+    private property <bool> enabled: disabled-label == "";
     callback clicked();
 
     height: 25px;
     border-radius: 5px;
     background: touch.has-hover ? Theme.soft : transparent;
     accessible-role: checkbox;
-    accessible-label: label;
+    accessible-label: root.enabled ? label : label + " · " + disabled-label;
+    accessible-enabled: root.enabled;
     accessible-checked: selected;
-    accessible-action-default => { root.clicked(); }
-    Check {
+    accessible-action-default => { if root.enabled { root.clicked(); } }
+    if root.enabled: Check {
         x: 9px;
         checked: root.selected;
         clicked => { root.clicked(); }
     }
     Text {
-        x: 32px; width: parent.width - 40px;
+        x: 32px; width: parent.width - 40px - (root.enabled ? 0px : 78px);
         text: root.label;
         vertical-alignment: center;
         overflow: elide;
-        color: Theme.text;
+        color: root.enabled ? Theme.text : Theme.muted;
         font-size: 12px;
     }
-    touch := TouchArea { mouse-cursor: pointer; clicked => { root.clicked(); } }
+    if !root.enabled: Text {
+        x: parent.width - 82px; width: 74px;
+        text: root.disabled-label; color: Theme.muted; font-size: 11px;
+        horizontal-alignment: right; vertical-alignment: center;
+    }
+    touch := TouchArea { enabled: root.enabled; mouse-cursor: pointer; clicked => { root.clicked(); } }
+    Tooltip { text: @markdown("\{root.accessible-label}"); }
 }
 
 component LogChoice inherits LogButton {
@@ -226,7 +239,7 @@ component SourceChoice inherits LogButton {
     menu := PopupWindow {
         y: root.height + 4px;
         width: 310px;
-        height: 37px + min(LogState.sources.length, 7) * 25px;
+        height: (LogState.available-count > 0 ? 37px : 10px) + min(LogState.sources.length, 7) * 25px;
         close-policy: close-on-click-outside;
         Rectangle {
             background: Theme.panel;
@@ -234,12 +247,12 @@ component SourceChoice inherits LogButton {
             border-width: 1px; border-color: Theme.line;
             VerticalLayout {
                 padding: 5px;
-                LogOption {
-                    label: "All containers";
-                    selected: LogState.selection-count == LogState.sources.length;
+                if LogState.available-count > 0: LogOption {
+                    label: LogState.disabled-count > 0 ? "All available" : "All containers";
+                    selected: LogState.selection-count == LogState.available-count;
                     clicked => { LogState.toggle-source(""); }
                 }
-                Rectangle { background: Theme.line; height: 1px; }
+                if LogState.available-count > 0: Rectangle { background: Theme.line; height: 1px; }
                 ScrollView {
                     content-width: self.visible-width;
                     content-height: LogState.sources.length * 25px;
@@ -249,6 +262,7 @@ component SourceChoice inherits LogButton {
                         for source in LogState.sources: LogOption {
                             label: source.name;
                             selected: source.selected;
+                            disabled-label: source.disabled ? "Logging off" : "";
                             clicked => { LogState.toggle-source(source.id); }
                         }
                     }
@@ -483,10 +497,10 @@ export component Logs inherits Rectangle {
     private property <bool> wide: self.width >= (View.page == 2 ? 910px : 745px);
     private property <bool> narrow: self.width < 780px && View.page == 2;
     private property <bool> stacked: self.width < 650px;
-    private property <bool> toolbar: View.page == 2 ? LogState.global-tools : !LogState.build && LogState.tools;
+    private property <bool> toolbar: View.page == 2 ? LogState.global-tools : !LogState.build && !LogState.logging-off && LogState.tools;
     private property <int> focus-serial: View.focus-serial;
     changed focus-serial => { if View.page == 2 { LogState.global-tools = true; } }
-    private property <string> status: LogState.paused ? "Paused" : View.interval == 0 ? "Manual" : !root.playing ? "Paused"
+    private property <string> status: LogState.logging-off ? "Off" : LogState.paused ? "Paused" : View.interval == 0 ? "Manual" : !root.playing ? "Paused"
         : LogState.selection-count == 0 || (!root.has-lines && LogState.error != "") ? "Idle" : "Live";
     private property <string> count: root.feed.length + (root.feed.length == 1 ? " line" : " lines");
     clip: true;
@@ -643,6 +657,16 @@ export component Logs inherits Rectangle {
                 }
             }
         }
+        if View.page == 2 && LogState.disabled-count > 0 && LogState.selection-count > 0
+                && LogState.selection-count == LogState.available-count: HorizontalLayout {
+            height: 22px; padding-left: 12px; padding-right: 12px;
+            Text {
+                text: "Skipped " + LogState.disabled-count + (LogState.disabled-count == 1 ? " container" : " containers") + " with logging disabled";
+                color: #99adc5; font-size: 11.5px; vertical-alignment: center;
+                overflow: elide;
+                Tooltip { text: @markdown("Open Log filters to see which containers use the `none` logging driver."); }
+            }
+        }
         if LogState.error != "": HorizontalLayout {
             padding-left: 12px; padding-right: 12px; padding-top: 3px;
             Text {
@@ -723,6 +747,7 @@ export component Logs inherits Rectangle {
                 clicked => { if LogState.build { BuildState.restore(); } else { LogState.fetch(true); } }
             }
             rail := ToolSurface {
+                visible: !LogState.logging-off;
                 private property <bool> flat: parent.height < 126px;
                 x: parent.width - self.width - 10px; y: self.flat ? 3px : 8px;
                 width: self.flat ? 114px : 30px;
@@ -802,13 +827,19 @@ export component Logs inherits Rectangle {
                 x: rail.x - self.width - 5px; y: rail.y;
             }
             if !root.has-lines: Text {
-                y: list.y; height: list.height; x: 0px; width: list.width;
+                y: LogState.logging-off ? 0px : list.y;
+                height: LogState.logging-off ? parent.height : list.height;
+                x: 0px; width: LogState.logging-off ? parent.width : list.width;
                 horizontal-alignment: center; vertical-alignment: center;
                 font-size: 12px; color: #b6c6dc;
                 text: LogState.build ? (LogState.loading ? "Loading logs…"
                         : LogState.error != "" ? "Could not read build logs"
                         : LogState.cleared ? "Terminal cleared" : "No build output recorded.")
+                    : !LogState.active && View.loading ? "Loading containers…"
+                    : !LogState.active && View.inventory-error != "" ? "Could not load containers"
                     : LogState.sources.length == 0 ? "No containers available"
+                    : LogState.logging-off ? (View.page == 2 ? "Logging is disabled for all containers." : "Logging is disabled for this container.")
+                        + "\nDocker does not collect logs with the “none” driver."
                     : LogState.selection-count == 0 ? "Select a container to see its logs"
                     : LogState.loading ? "Loading logs…"
                     : LogState.error != "" ? "Could not read logs"
