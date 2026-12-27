@@ -1,5 +1,6 @@
 //! One CLI provider per session. Shell commands, input files and build paths
 //! must all refer to the same side of the Windows/WSL boundary.
+use super::context::ContextList;
 use crate::platform::storage::{self, EnvFileProvider};
 use anyhow::Result;
 use std::{process::Command, sync::Arc};
@@ -33,7 +34,7 @@ pub(super) fn native() -> Arc<dyn DockerProvider> {
     Arc::new(host::Native)
 }
 
-pub(super) fn contexts(native: Result<Vec<(String, String)>>) -> Result<Vec<(String, String)>> {
+pub(super) fn contexts(native: Result<Vec<(String, String)>>) -> Result<ContextList> {
     host::contexts(native)
 }
 

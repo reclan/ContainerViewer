@@ -467,16 +467,30 @@ impl Model for LogRows {
     }
 }
 
-fn build_rows(output: &str) -> (Arc<[LogEntry]>, bool) {
+// Compare plain output in the producer. For an unchanged poll neither build
+// nor drop a duplicate 250k-row model. An append shares the old prefix.
+fn build_rows(output: &str, previous: Option<&[LogEntry]>) -> (Option<Arc<[LogEntry]>>, bool) {
+    let old = previous.unwrap_or_default();
     let mut lines = output.lines();
-    let rows = lines
-        .by_ref()
-        .take(BUILD_ROW_LIMIT)
-        .map(|message| LogEntry {
-            message: message.into(),
-            ..Default::default()
-        })
-        .collect();
+    let mut tail = lines.by_ref().take(BUILD_ROW_LIMIT).peekable();
+    let common = old
+        .iter()
+        .take_while(|row| tail.next_if_eq(&row.message.as_str()).is_some())
+        .count();
+    let rows = if previous.is_some() && common == old.len() && tail.peek().is_none() {
+        None
+    } else {
+        Some(
+            old[..common]
+                .iter()
+                .cloned()
+                .chain(tail.map(|message| LogEntry {
+                    message: message.into(),
+                    ..Default::default()
+                }))
+                .collect(),
+        )
+    };
     (rows, lines.next().is_some())
 }
 
@@ -487,24 +501,41 @@ fn fetch_build(ui: &AppWindow, logs: &LogState<'_>, requests: &Requests) {
     logs.invoke_interrupt();
     logs.set_loading(true);
     let reference = logs.get_only_id();
+    // Switching to plain output clears the structured model and invalidates
+    // earlier requests. Only plain records can survive into the next poll.
+    let previous = logs
+        .get_records()
+        .as_any()
+        .downcast_ref::<LogRows>()
+        .map(|model| model.0.clone());
     let current = requests.revision.clone();
     let revision = current.load(Ordering::Relaxed);
     let weak = ui.as_weak();
     let session = docker::snapshot();
     requests.submit(move || {
         let cancelled = || current.load(Ordering::Relaxed) != revision;
-        let result = session
-            .run(|| docker::build_logs_cancellable(&reference, cancelled))
-            .map(|output| {
-                let (rows, limited) = build_rows(&output);
-                let longest = rows
-                    .iter()
-                    .map(|row| &row.message)
-                    .max_by_key(|s| s.chars().count())
-                    .cloned()
-                    .unwrap_or_default();
-                (rows, longest, limited)
-            });
+        let result = session.run(|| docker::build_logs_cancellable(&reference, cancelled));
+        if cancelled() {
+            return;
+        }
+        let (output, mut notice) = match result {
+            Ok(output) => (output, String::new()),
+            Err(error) => (String::new(), format!("{error:#}")),
+        };
+        let (rows, limited) = build_rows(&output, previous.as_deref());
+        if limited {
+            notice =
+                format!("Showing and searching only the first {BUILD_ROW_LIMIT} build log lines.");
+        }
+        let update = rows.map(|records| {
+            let longest = records
+                .iter()
+                .map(|row| &row.message)
+                .max_by_key(|s| s.chars().count())
+                .cloned()
+                .unwrap_or_default();
+            (records, longest)
+        });
         if cancelled() {
             return;
         }
@@ -514,30 +545,11 @@ fn fetch_build(ui: &AppWindow, logs: &LogState<'_>, requests: &Requests) {
             }
             let logs = ui.global::<LogState>();
             logs.set_loading(false);
-            let (records, longest, notice) = match result {
-                Ok((rows, longest, true)) => (
-                    rows,
-                    longest,
-                    format!(
-                        "Showing and searching only the first {BUILD_ROW_LIMIT} build log lines."
-                    ),
-                ),
-                Ok((rows, longest, false)) => (rows, longest, String::new()),
-                Err(error) => (
-                    Arc::default(),
-                    SharedString::default(),
-                    format!("{error:#}"),
-                ),
-            };
             logs.set_error(notice.into());
-            let previous = logs.get_rows();
-            if previous
-                .as_any()
-                .downcast_ref::<LogRows>()
-                .is_some_and(|old| old.0 == records)
-            {
+            let Some((records, longest)) = update else {
                 return;
-            }
+            };
+            let previous = logs.get_rows();
             logs.set_longest(longest);
             logs.set_records(Rc::new(LogRows(records)).into());
             logs.set_rows(logs.get_records());
@@ -606,42 +618,16 @@ fn fetch(ui: &AppWindow, reset: bool, requests: &Requests) {
     let session = docker::snapshot();
     requests.submit(move || {
         let cancelled = || current.load(Ordering::Relaxed) != revision;
-        let mut tails = tails::Tails::default();
-        let mut points = HashMap::new();
-        // Limit the number of simultaneous docker processes on hosts with large projects.
-        for batch in sources.chunks(4) {
-            if cancelled() {
-                return;
-            }
-            thread::scope(|scope| {
-                let workers: Vec<_> = batch
-                    .iter()
-                    .map(|(id, _, _)| {
-                        scope.spawn(|| {
-                            session.run(|| docker::logs_cancellable(id, tail, since, cancelled))
-                        })
-                    })
-                    .collect();
-                for ((id, name, point), worker) in batch.iter().zip(workers) {
-                    let result = worker.join();
-                    if cancelled() {
-                        continue;
-                    }
-                    match result {
-                        Ok(Ok(lines)) => {
-                            let cursor = tails.source(name, *point, lines, cancelled);
-                            points.insert(id.clone(), cursor);
-                        }
-                        Ok(Err(e)) => tails.error(format!("{name}: {e}")),
-                        Err(_) => tails.error(format!("{name}: failed to read logs")),
-                    }
-                }
-            });
-        }
-        if cancelled() {
+        let Some(tails::Report {
+            rows,
+            notice,
+            points,
+        }) = tails::read(&sources, cancelled, |id| {
+            session.run(|| docker::logs_cancellable(id, tail, since, cancelled))
+        })
+        else {
             return;
-        }
-        let (rows, notice) = tails.finish();
+        };
         // The UI only swaps a changed snapshot. Avoid walking the Slint model
         // and cloning every field on each poll (including idle containers).
         let records = (previous.as_ref() != rows.as_slice()).then(|| Arc::from(rows));
@@ -747,6 +733,30 @@ mod tests {
     use std::fs;
     use std::sync::mpsc;
     use std::time::Duration;
+
+    #[test]
+    fn unchanged_plain_output_is_not_published_and_edits_keep_blank_lines() {
+        let (initial, limited) = build_rows("a\r\n\r\nb\n", None);
+        let initial = initial.unwrap();
+        assert!(!limited);
+        assert!(build_rows("a\n\nb", Some(&initial)).0.is_none());
+        for output in ["", "a", "a\n\nb\nc", "a\nX\nb", "A\n\nb"] {
+            let update = build_rows(output, Some(&initial)).0.unwrap();
+            assert_eq!(update, build_rows(output, None).0.unwrap());
+        }
+    }
+
+    #[test]
+    fn plain_limit_notice_can_change_without_replacing_visible_rows() {
+        let full = "\n".repeat(BUILD_ROW_LIMIT);
+        let (rows, limited) = build_rows(&full, None);
+        let rows = rows.unwrap();
+        assert!(!limited);
+        assert_eq!(rows.len(), BUILD_ROW_LIMIT);
+        let overflow = format!("{full}hidden");
+        assert_eq!(build_rows(&overflow, Some(&rows)), (None, true));
+        assert_eq!(build_rows(&full, Some(&rows)), (None, false));
+    }
 
     #[test]
     fn polls_wait_for_search_then_resume_with_selected_ids_and_current_names() {

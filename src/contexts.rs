@@ -22,14 +22,19 @@ pub fn list(ui: &AppWindow) {
     v.set_contexts_loading(true);
     v.set_context_cursor(-1);
     v.set_context_error("".into());
+    v.set_context_warning("".into());
     v.set_contexts(Default::default());
-    work(ui, docker::contexts, |win, result| {
+    work(ui, docker::discover_contexts, |win, result| {
         let v = win.global::<View>();
         v.set_contexts_loading(false);
         match result {
-            Ok(list) if list.is_empty() => v.set_context_error("No Docker contexts found.".into()),
+            Ok(list) if list.entries.is_empty() => {
+                v.set_context_error("No Docker contexts found.".into())
+            }
             Ok(list) => {
+                v.set_context_warning(list.warning.unwrap_or_default().into());
                 let items: Vec<_> = list
+                    .entries
                     .into_iter()
                     .map(|(name, endpoint)| {
                         let label = if name.is_empty() {

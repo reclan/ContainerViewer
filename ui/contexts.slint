@@ -112,7 +112,7 @@ export component ContextPicker inherits FocusScope {
                     }
                 }
             }
-            if View.context-error != "": ScrollView {
+            if View.context-error != "" || View.context-warning != "": ScrollView {
                 height: min(112px, details.preferred-height) + 6px;
                 content-width: self.visible-width;
                 content-height: details.preferred-height + 6px;
@@ -120,7 +120,9 @@ export component ContextPicker inherits FocusScope {
                 details := Label {
                     x: 6px; y: 3px; width: parent.visible-width - 20px;
                     height: self.preferred-height;
-                    text: View.context-error; color: Theme.red; wrap: word-wrap; font-size: 11px;
+                    text: View.context-error != "" ? View.context-error : View.context-warning;
+                    color: View.context-error != "" ? Theme.red : Theme.amber;
+                    wrap: word-wrap; font-size: 11px;
                 }
             }
             Rectangle { height: 1px; background: Theme.subtle; }

@@ -1,4 +1,4 @@
-use super::{Arc, Command, DockerProvider, Result};
+use super::{Arc, Command, ContextList, DockerProvider, Result};
 
 pub(super) struct Native;
 impl DockerProvider for Native {
@@ -13,8 +13,11 @@ impl DockerProvider for Native {
     }
 }
 
-pub(super) fn contexts(native: Result<Vec<(String, String)>>) -> Result<Vec<(String, String)>> {
-    native
+pub(super) fn contexts(native: Result<Vec<(String, String)>>) -> Result<ContextList> {
+    Ok(ContextList {
+        entries: native?,
+        warning: None,
+    })
 }
 
 pub(super) fn alternative(_: &str) -> Result<Option<Arc<dyn DockerProvider>>> {

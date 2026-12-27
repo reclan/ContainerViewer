@@ -418,7 +418,9 @@ mod tests {
     fn finds_build_steps_and_indented_output_after_blank_lines() {
         let (rows, limited) = super::super::build_rows(
             "#1 [build 1/2] RUN echo Тест\r\n\n  тест + ТЕСТ\n#1 CACHED\n#2 exporting layers",
+            None,
         );
+        let rows = rows.unwrap();
         assert!(!limited);
         assert_eq!(rows.len(), 5);
         assert_eq!(rows[1].message, "");
@@ -430,7 +432,7 @@ mod tests {
             .unwrap()
             .hits;
         assert_eq!(hits.iter().map(|h| h.row).collect::<Vec<_>>(), [3, 4]);
-        assert!(super::super::build_rows("").0.is_empty());
+        assert!(super::super::build_rows("", None).0.unwrap().is_empty());
     }
 
     #[test]

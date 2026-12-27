@@ -13,48 +13,17 @@ mod operations;
 mod refresh;
 mod renderer;
 mod resources;
+mod settings;
 mod stats;
 mod telemetry;
 mod volume_tools;
 mod zoom;
 use refresh::{Refresh, refresh};
 use resources::{Data, page_config};
-use serde::{Deserialize, Serialize};
 use slint::{ComponentHandle, Timer, TimerMode};
-use std::{cell::RefCell, path::PathBuf, rc::Rc, time::Duration};
+use std::{cell::RefCell, rc::Rc, time::Duration};
 
 type State = Rc<RefCell<Data>>;
-
-#[derive(Serialize, Deserialize)]
-struct Settings {
-    dark: bool,
-    grouped: bool,
-    compact: bool,
-    interval: i32,
-    #[serde(default = "zoom::default_percent")]
-    ui_zoom: i32,
-}
-fn prefs_path() -> Option<PathBuf> {
-    let dir = desktop::provider().config_dir()?;
-    Some(dir.join("container-viewer/settings.json"))
-}
-fn persist(ui: &AppWindow) {
-    let view = ui.global::<View>();
-    let p = Settings {
-        dark: ui.global::<Theme>().get_dark(),
-        grouped: view.get_grouped(),
-        compact: view.get_compact(),
-        interval: view.get_interval(),
-        ui_zoom: view.get_zoom(),
-    };
-    if let Some(path) = prefs_path() {
-        let result = std::fs::create_dir_all(path.parent().unwrap())
-            .and_then(|_| std::fs::write(path, serde_json::to_vec_pretty(&p)?));
-        if let Err(e) = result {
-            notice(ui, &format!("Could not save settings: {e}"), true);
-        }
-    }
-}
 
 fn notice(ui: &AppWindow, text: &str, fail: bool) {
     let view = ui.global::<View>();
@@ -136,19 +105,7 @@ fn main() -> anyhow::Result<()> {
         );
     }
     let view = ui.global::<View>();
-    let mut saved_zoom = zoom::default_percent();
-    if let Some(p) = prefs_path()
-        .and_then(|f| std::fs::read(f).ok())
-        .and_then(|b| serde_json::from_slice::<Settings>(&b).ok())
-    {
-        saved_zoom = p.ui_zoom;
-        ui.global::<Theme>().set_dark(p.dark);
-        view.set_compact(p.compact);
-        view.set_grouped(p.grouped);
-        if matches!(p.interval, 0 | 2 | 5 | 10 | 30) {
-            view.set_interval(p.interval);
-        }
-    }
+    let saved_zoom = settings::restore(&ui);
     let state = State::default();
     disk::init(&ui, &state);
     logs::init(&ui);
@@ -194,7 +151,7 @@ fn main() -> anyhow::Result<()> {
     listen!(on_show_tab, |win, data, tab| operations::tab(
         &win, &data, &tab
     ));
-    listen!(on_persist, |win, _data| persist(&win));
+    let settings = settings::watch(&ui)?;
     let timer = Timer::default();
     let weak = ui.as_weak();
     let snapshot = state.clone();
@@ -219,22 +176,14 @@ fn main() -> anyhow::Result<()> {
     ui.show()?;
     zoom::install(&ui, saved_zoom);
     navigate(&ui, &state, 0);
-    slint::run_event_loop()?;
-    Ok(())
-}
-
-#[cfg(test)]
-mod tests {
-    use super::*;
-    #[test]
-    fn old_settings_default_to_native_dpi() {
-        let old = r#"{"dark":true,"grouped":true,"compact":false,"interval":5}"#;
-        let mut prefs: Settings = serde_json::from_str(old).unwrap();
-        assert_eq!(prefs.ui_zoom, 100);
-        prefs.ui_zoom = 125;
-        let saved = serde_json::to_string(&prefs).unwrap();
-        let prefs: Settings = serde_json::from_str(&saved).unwrap();
-        assert_eq!(prefs.ui_zoom, 125);
-        assert!(prefs.dark);
+    let result = slint::run_event_loop();
+    // Stop accepting edits and flush even if the event loop exited with an error.
+    view.on_persist(|| {});
+    let saved = settings
+        .join()
+        .map_err(|_| anyhow::anyhow!("Settings writer stopped unexpectedly"))?;
+    if let Err(error) = saved {
+        eprintln!("Could not save settings: {error}");
     }
+    Ok(result?)
 }
