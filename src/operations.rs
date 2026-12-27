@@ -27,7 +27,7 @@ pub fn close_detail(ui: &AppWindow) {
 
 pub fn tab(ui: &AppWindow, state: &State, tab: &str) {
     let view = ui.global::<View>();
-    details::open(ui, tab);
+    details::open(ui, tab, &state.borrow().volumes);
     if view.get_page() == 4 {
         if tab != "Logs" {
             logs::deactivate(ui);
@@ -106,16 +106,12 @@ pub fn handle(ui: &AppWindow, state: &State, action: &str, key: &str) {
         }
         "related" if page == 4 => crate::builds::open(ui, state, key, action),
         "open" | "Inspect" | "Logs" | "Exec" | "Stats" => open(ui, state, key, action),
-        "select" | "clear" | "expand" => {
+        "select" => state.borrow_mut().select(&v, Some(key)),
+        "clear" => state.borrow_mut().select(&v, None),
+        "expand" => {
             let mut d = state.borrow_mut();
-            match action {
-                "select" => d.toggle_select(key),
-                "clear" => d.selected.clear(),
-                _ => {
-                    if !d.collapsed.remove(key) {
-                        d.collapsed.insert(key.into());
-                    }
-                }
+            if !d.collapsed.remove(key) {
+                d.collapsed.insert(key.into());
             }
             d.render(ui);
         }

@@ -118,7 +118,9 @@ fn measure(ui: &AppWindow, state: &State) {
                 ui.global::<View>().set_metrics(Default::default());
             }
         }
-        data.render(ui);
+        if ui.global::<View>().get_page() == 0 {
+            data.render(ui);
+        }
         stats::record(ui, &data.stats);
         let view = ui.global::<View>();
         if view.get_tab() == "Stats" {
@@ -260,6 +262,41 @@ fn sidebar_counts(ui: &AppWindow) {
     });
 }
 
+// system df can take minutes on large engines. Keep one scan in flight
+// per context and discard its result if the inventory has been replaced.
+fn scan_volumes(ui: &AppWindow, state: &State) {
+    let mut data = state.borrow_mut();
+    // A refresh during an existing scan queues only the most recent
+    // successfully loaded inventory. Failed loads never request a scan.
+    let revision = data.request;
+    if data.volumes.is_empty() || data.volume_scan.replace(revision).is_some() {
+        return;
+    }
+    let state = state.clone();
+    work(ui, docker::volume_usage, move |ui, result| {
+        let view = ui.global::<View>();
+        let mut data = state.borrow_mut();
+        let requested = data.volume_scan.take();
+        if view.get_page() != 3 || requested != Some(data.request) {
+            return;
+        }
+        if revision != data.request {
+            drop(data);
+            scan_volumes(ui, &state);
+            return;
+        }
+        let mut updated = data.volumes.clone();
+        result.unwrap_or_default().apply(&mut updated);
+        if updated != data.volumes {
+            data.replace_volumes(updated);
+            data.render(ui);
+            if view.get_tab() == "Overview" {
+                details::open(ui, "Overview", &data.volumes);
+            }
+        }
+    });
+}
+
 fn refresh(ui: &AppWindow, state: &State, force: bool) {
     let view = ui.global::<View>();
     if view.get_loading() && !force {
@@ -274,6 +311,9 @@ fn refresh(ui: &AppWindow, state: &State, force: bool) {
     if !inventory {
         measure(ui, state);
     }
+    if page == 3 && !force && state.borrow().volume_scan.is_some() {
+        return;
+    }
     let revision = {
         let mut data = state.borrow_mut();
         data.request += 1;
@@ -284,14 +324,29 @@ fn refresh(ui: &AppWindow, state: &State, force: bool) {
     work(
         ui,
         move || {
-            let info = docker::info();
-            let host = info.as_ref().ok().and_then(telemetry::sample);
-            let data = match page {
+            let status = || {
+                let info = docker::info();
+                let host = info.as_ref().ok().and_then(telemetry::sample);
+                (info, host)
+            };
+            let list = || match page {
                 0 | 2 => docker::containers().map(PageData::Containers),
                 1 => docker::images().map(PageData::Images),
-                3 => docker::volumes().map(PageData::Volumes),
+                3 => docker::volume_inventory().map(PageData::Volumes),
                 4 => docker::builds().map(PageData::Builds),
                 _ => Ok(PageData::Disk),
+            };
+            // The sidebar status and resource table are independent. Use
+            // the same Docker context for both even across a context switch.
+            let ((info, host), data) = if matches!(page, 1 | 3 | 4) {
+                let session = docker::snapshot();
+                std::thread::scope(|scope| {
+                    let task = scope.spawn(move || session.run(status));
+                    let data = list();
+                    (task.join().expect("engine status worker"), data)
+                })
+            } else {
+                (status(), list())
             };
             (info, host, data)
         },
@@ -329,22 +384,17 @@ fn refresh(ui: &AppWindow, state: &State, force: bool) {
             }
             let previous_lifetimes = stats::revision();
             let refresh_builds = page == 4 && result.is_ok();
+            let refresh_sizes = page == 3 && result.is_ok();
             match result {
-                Ok(items) => {
+                Ok(mut items) => {
+                    if let PageData::Volumes(volumes) = &mut items {
+                        data.keep_volume_sizes(volumes);
+                    }
                     view.set_last_sync(chrono::Local::now().format("%H:%M:%S").to_string().into());
                     let key = view.get_detail_key();
-                    match items.inspector_change(&data, &key, force) {
-                        InspectorChange::Close => operations::close_detail(ui),
-                        InspectorChange::Reload => {
-                            let tab = view.get_tab();
-                            if matches!(
-                                tab.as_str(),
-                                "Overview" | "Inspect" | "Mounts" | "Layers" | "Containers"
-                            ) {
-                                details::open(ui, &tab);
-                            }
-                        }
-                        InspectorChange::Keep => {}
+                    let change = items.inspector_change(&data, &key, force);
+                    if change == InspectorChange::Close {
+                        operations::close_detail(ui);
                     }
                     match items {
                         PageData::Containers(v) => {
@@ -375,13 +425,24 @@ fn refresh(ui: &AppWindow, state: &State, force: bool) {
                         }
                         PageData::Disk => {}
                     }
+                    let tab = view.get_tab();
+                    if change == InspectorChange::Reload
+                        && matches!(
+                            tab.as_str(),
+                            "Overview" | "Inspect" | "Mounts" | "Layers" | "Containers"
+                        )
+                    {
+                        details::open(ui, &tab, &data.volumes);
+                    }
                 }
                 Err(e) => {
                     error = e.to_string();
                 }
             }
             view.set_error(error.into());
-            data.render(ui);
+            if !refresh_builds {
+                data.render(ui);
+            }
             if stats::revision() != previous_lifetimes && page == 0 && view.get_tab() == "Stats" {
                 stats::select(ui);
             }
@@ -396,6 +457,9 @@ fn refresh(ui: &AppWindow, state: &State, force: bool) {
                     None
                 };
             drop(data);
+            if refresh_sizes {
+                scan_volumes(ui, &state);
+            }
             if refresh_builds {
                 builds::inventory(ui, &state, force);
             }

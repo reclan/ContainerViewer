@@ -41,11 +41,9 @@ impl Workspace {
         if self.ambiguous.contains(key) {
             return None;
         }
-        if let Some(b) = builds.iter().find(|b| b.ref_id == key) {
-            return unique(builds, key).then(|| b.clone());
-        }
-        if builds.iter().any(|b| same_id(&b.ref_id, key)) {
-            return None;
+        let mut matches = builds.iter().filter(|b| same_id(&b.ref_id, key));
+        if let Some(b) = matches.next() {
+            return (b.ref_id == key && matches.next().is_none()).then(|| b.clone());
         }
         self.archived(key).cloned()
     }
@@ -90,6 +88,7 @@ pub(super) fn load(ui: &AppWindow, state: &State, d: &mut Data, force: bool) {
             let mut d = data.borrow_mut();
             d.workspace.older.pending = None;
             if let Ok(related) = result {
+                let reschedule = !related.ambiguous.is_empty();
                 let w = &mut d.workspace;
                 for key in related.ambiguous {
                     w.pending.remove(&key);
@@ -109,11 +108,14 @@ pub(super) fn load(ui: &AppWindow, state: &State, d: &mut Data, force: bool) {
                         true,
                     );
                 }
+                if reschedule {
+                    // Remove newly ambiguous queued IDs and refill cancelled worker slots.
+                    watch(ui, &data, &mut d);
+                }
             } else {
                 d.workspace.older.series = None;
             }
-            d.render(ui);
-            update(ui, &d);
+            render(ui, &mut d);
         },
     );
 }
