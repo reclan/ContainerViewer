@@ -117,15 +117,42 @@ impl PageData {
     }
 }
 
+fn engine_capacity(cpus: usize, memory: u64) -> String {
+    let mut text = match cpus {
+        0 => String::new(),
+        1 => "1 CPU".to_owned(),
+        n => format!("{n} CPUs"),
+    };
+    if memory > 0 {
+        if !text.is_empty() {
+            text.push_str(" · ");
+        }
+        text.push_str(&resources::bytes(memory));
+    }
+    text
+}
+
 pub(crate) fn engine_status(view: &View<'_>, info: &docker::Info) {
     view.set_context(info.context.as_str().into());
-    view.set_engine(format!("Docker {}", info.version).into());
+    if info.version.is_empty() {
+        view.set_engine("Docker".into());
+        view.set_version("".into());
+    } else {
+        view.set_engine(format!("Docker {}", info.version).into());
+        view.set_version(format!("v{}", info.version).into());
+    }
+    view.set_engine_host(info.name.as_str().into());
+    view.set_engine_platform(match (info.os.as_str(), info.arch.as_str()) {
+        ("", arch) => arch.into(),
+        (os, "") => os.into(),
+        (os, arch) => format!("{os} · {arch}").into(),
+    });
+    view.set_engine_capacity(engine_capacity(info.cpus, info.memory).into());
     view.set_runtime(if info.cgroup_version.is_empty() {
         info.driver.as_str().into()
     } else {
         format!("{} · cgroup{}", info.driver, info.cgroup_version).into()
     });
-    view.set_version(format!("v{}", info.version).into());
     view.set_container_count(
         (info.running + info.paused + info.stopped)
             .to_string()
@@ -517,6 +544,14 @@ pub(crate) fn refresh(ui: &AppWindow, state: &State, reason: Refresh) {
 #[cfg(test)]
 mod tests {
     use super::*;
+
+    #[test]
+    fn engine_capacity_omits_unknown_values() {
+        assert_eq!(engine_capacity(0, 0), "");
+        assert_eq!(engine_capacity(0, 16_000_000_000), "16.0 GB");
+        assert_eq!(engine_capacity(1, 0), "1 CPU");
+        assert_eq!(engine_capacity(48, 67_400_000_000), "48 CPUs · 67.4 GB");
+    }
 
     #[test]
     fn volume_scans_coalesce_without_starving_slow_reports() {
