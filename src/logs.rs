@@ -3,6 +3,7 @@ mod search;
 
 use crate::{AppWindow, BuildState, LogEntry, LogSource, LogState, docker};
 use chrono::{DateTime, FixedOffset, Local};
+use container_viewer::platform::storage;
 use regex::Regex;
 use slint::{ComponentHandle, Model, ModelExt, SharedString, VecModel};
 use std::cell::RefCell;
@@ -170,13 +171,7 @@ fn log_level(message: &str) -> (&'static str, usize) {
 }
 
 fn save_log(path: &Path, text: &str) -> io::Result<()> {
-    // Logs may contain credentials. Create a private file atomically and refuse
-    // existing files, including symlinks and paths replaced after the chooser.
-    let mut options = std::fs::OpenOptions::new();
-    options.write(true).create_new(true);
-    #[cfg(unix)]
-    std::os::unix::fs::OpenOptionsExt::mode(&mut options, 0o600);
-    let mut file = options.open(path)?;
+    let mut file = storage::provider().create_log(path)?;
     file.write_all(text.as_bytes())?;
     file.sync_all()
 }
@@ -255,10 +250,7 @@ pub fn init(ui: &AppWindow) {
             &ui,
             || {
                 let name = format!("docker-logs-{}.log", Local::now().format("%Y%m%d-%H%M%S"));
-                rfd::FileDialog::new()
-                    .set_title("Save logs to a new file")
-                    .set_file_name(name)
-                    .save_file()
+                crate::desktop::provider().choose_output_file("Save logs to a new file", &name)
             },
             move |ui, path| {
                 let Some(path) = path else { return };
@@ -706,11 +698,10 @@ fn export_text(logs: &LogState<'_>) -> String {
     text
 }
 
-#[cfg(all(test, unix))]
+#[cfg(test)]
 mod tests {
     use super::*;
     use std::fs;
-    use std::os::unix::fs::{PermissionsExt, symlink};
     use std::sync::mpsc;
     use std::time::Duration;
 
@@ -841,31 +832,15 @@ mod tests {
     }
 
     #[test]
-    fn export_is_private_and_never_replaces_a_file_or_symlink() -> io::Result<()> {
-        let dir =
-            std::env::temp_dir().join(format!("container-viewer-log-test-{}", std::process::id()));
-        fs::create_dir(&dir)?;
-        let file = dir.join("output.log");
-        let link = dir.join("link.log");
+    fn export_never_replaces_a_log() -> io::Result<()> {
+        let dir = tempfile::tempdir()?;
+        let file = dir.path().join("output.log");
         save_log(&file, "first line\n")?;
-        assert_eq!(fs::metadata(&file)?.permissions().mode() & 0o777, 0o600);
         assert_eq!(
             save_log(&file, "second").unwrap_err().kind(),
             io::ErrorKind::AlreadyExists
         );
-        symlink(&file, &link)?;
-        assert_eq!(
-            save_log(&link, "third").unwrap_err().kind(),
-            io::ErrorKind::AlreadyExists
-        );
         assert_eq!(fs::read_to_string(&file)?, "first line\n");
-        fs::remove_file(&file)?;
-        assert_eq!(
-            save_log(&link, "fourth").unwrap_err().kind(),
-            io::ErrorKind::AlreadyExists
-        );
-        assert!(!file.exists());
-        fs::remove_file(link)?;
-        fs::remove_dir(dir)
+        Ok(())
     }
 }

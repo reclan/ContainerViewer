@@ -124,7 +124,7 @@ pub fn handle(ui: &AppWindow, state: &State, action: &str, key: &str) {
                 return;
             };
             let d = state.borrow();
-            if !d.engine.endpoint.starts_with("unix:///") {
+            if !docker::local_endpoint(&d.engine.endpoint) {
                 return;
             }
             if let Some(port) = d
@@ -146,9 +146,9 @@ pub fn handle(ui: &AppWindow, state: &State, action: &str, key: &str) {
                 let url = format!("http://{host}:{}", port.public);
                 work(
                     ui,
-                    move || std::process::Command::new("xdg-open").arg(url).status(),
-                    |ui, r| {
-                        if !r.is_ok_and(|s| s.success()) {
+                    move || crate::desktop::provider().open_port(&url),
+                    |ui, opened| {
+                        if !opened {
                             notice(ui, "Unable to open this port in the default browser.", true)
                         }
                     },
@@ -158,9 +158,11 @@ pub fn handle(ui: &AppWindow, state: &State, action: &str, key: &str) {
         "dir" | "file" => details::browse(ui, key, action == "dir"),
         "up" => {
             let folder = v.get_folder();
-            let parent = std::path::Path::new(folder.as_str())
-                .parent()
-                .and_then(|p| p.to_str())
+            let parent = folder
+                .as_str()
+                .rsplit_once('/')
+                .map(|(parent, _)| parent)
+                .filter(|parent| !parent.is_empty())
                 .unwrap_or("/");
             details::browse(ui, parent, true);
         }
@@ -196,11 +198,7 @@ pub fn handle(ui: &AppWindow, state: &State, action: &str, key: &str) {
         _ if v.get_busy() => notice(ui, "A Docker operation is already in progress.", true),
         "build" => work(
             ui,
-            || {
-                rfd::FileDialog::new()
-                    .set_title("Choose the folder containing your Dockerfile")
-                    .pick_folder()
-            },
+            || crate::desktop::provider().choose_build_directory(),
             |ui, path| {
                 if let Some(path) = path {
                     let Some(dir) = path.to_str() else {
@@ -238,10 +236,8 @@ pub fn handle(ui: &AppWindow, state: &State, action: &str, key: &str) {
             work(
                 ui,
                 move || {
-                    rfd::FileDialog::new()
-                        .set_title("Export to a new .tar archive")
-                        .set_file_name(filename)
-                        .save_file()
+                    crate::desktop::provider()
+                        .choose_output_file("Export to a new .tar archive", &filename)
                 },
                 move |ui, path| {
                     let view = ui.global::<View>();
@@ -796,7 +792,13 @@ pub fn submit(ui: &AppWindow, state: &State) {
                 .map(str::to_owned)
                 .collect();
             run(ui, state, &kind, move || {
-                docker::run_image(&config).map(|id| format!("Started container {}", short(&id)))
+                let (id, warning) = docker::run_image_with_warning(&config)?;
+                let mut message = format!("Started container {}", short(&id));
+                if let Some(warning) = warning {
+                    message.push_str(". ");
+                    message.push_str(warning);
+                }
+                Ok(message)
             });
         }
         "build" => run(ui, state, &kind, move || {

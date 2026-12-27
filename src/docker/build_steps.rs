@@ -590,6 +590,7 @@ impl Parser {
 mod tests {
     use super::*;
     use serde_json::json;
+    #[cfg(unix)]
     use std::process::Command;
 
     fn parse(event: Value) -> BuildSteps {
@@ -729,6 +730,7 @@ mod tests {
         assert!(result.notice.contains("truncated") && result.notice.contains("decoded"));
     }
 
+    #[cfg(unix)]
     fn job(script: &str) -> Job {
         Job::spawn(
             Command::new("/bin/sh")
@@ -740,6 +742,7 @@ mod tests {
         .unwrap()
     }
 
+    #[cfg(unix)]
     #[test]
     fn pipe_diagnostics_and_exit_status_are_independent_from_json_events() {
         let done = job(r#"echo 'warning from Buildx' >&2
@@ -772,6 +775,7 @@ mod tests {
         assert_eq!(error.to_string(), "error connecting to [redacted URI]");
     }
 
+    #[cfg(unix)]
     #[test]
     fn active_builds_publish_before_eof_and_cancel_even_when_silent() {
         let live = job(

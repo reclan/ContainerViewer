@@ -7,13 +7,14 @@ mod context;
 mod disk;
 mod files;
 mod model;
+mod provider;
 #[cfg(test)]
 mod tests;
 
 pub use actions::*;
 pub use context::{
-    DIRECT_HOST_LABEL, Snapshot, command, context_name, contexts, snapshot, switch_context,
-    terminal_command,
+    DIRECT_HOST_LABEL, Snapshot, command, context_name, contexts, local_endpoint, snapshot,
+    switch_context, terminal_command,
 };
 pub use disk::{disk, disk_reclaimable, volumes};
 pub use files::{files, read_file};
@@ -53,6 +54,7 @@ fn read_info() -> Result<Info> {
         cgroup_version: data.text("CgroupVersion"),
         name: data.text("Name"),
         os: data.text("OperatingSystem"),
+        os_type: data.text("OSType"),
         arch: data.text("Architecture"),
         cpus: data.count("NCPU"),
         memory: data["MemTotal"].as_u64().unwrap_or_default(),
