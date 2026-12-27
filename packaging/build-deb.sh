@@ -36,6 +36,13 @@ install -Dm644 packaging/container-viewer.desktop "$stage/usr/share/applications
 install -Dm644 ui/icon.svg "$stage/usr/share/icons/hicolor/scalable/apps/container-viewer.svg"
 doc="$stage/usr/share/doc/container-viewer"
 install -Dm644 README.md "$doc/README.md"
+install -m644 LICENSE "$doc/copyright"
+ln -s copyright "$doc/LICENSE"
+install -Dm644 docs/guide.md "$doc/docs/guide.md"
+install -d "$doc/docs/screenshots"
+for screen in containers images logs volumes builds disk-usage; do
+    install -m644 "docs/screenshots/$screen.png" "$doc/docs/screenshots/"
+done
 install -m644 ui/fonts/*-OFL.txt "$doc"
 install -m644 ui/icons/LICENSE "$doc/Lucide-LICENSE"
 install -m644 vendor/winit/LICENSE "$doc/winit-LICENSE"
