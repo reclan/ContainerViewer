@@ -8,6 +8,7 @@ import { Button, Label, Glyph } from "controls.slint";
 import { Resources } from "table.slint";
 import { Inspector } from "inspector.slint";
 import { Modal } from "dialog.slint";
+import { SettingsPanel } from "settings.slint";
 import { ZoomPicker } from "zoom.slint";
 import { ContextPicker } from "contexts.slint";
 import { Logs, LogState } from "logs.slint";
@@ -88,7 +89,7 @@ export component AppWindow inherits Window {
                 close-window => { root.close(); }
             }
             HorizontalLayout {
-                Sidebar { small: root.narrow; width: root.side; }
+                sidebar := Sidebar { small: root.narrow; width: root.side; }
                 VerticalLayout {
                     min-width: 0; horizontal-stretch: 1;
                     if View.error != "": Rectangle {
@@ -151,6 +152,12 @@ export component AppWindow inherits Window {
             Label { text: "UI zoom  \{View.zoom}%"; font-size: 12px; color: Theme.panel; horizontal-alignment: center; }
         }
         if View.dialog == "zoom": ZoomPicker { anchor: status.zoom-x; }
-        if View.dialog != "" && View.dialog != "contexts" && View.dialog != "zoom": Modal { }
+        if View.dialog == "settings": SettingsPanel {
+            sidebar-width: sidebar.width;
+            sidebar-top: sidebar.absolute-position.y;
+            sidebar-bottom: sidebar.absolute-position.y + sidebar.height;
+            compact: sidebar.small;
+        }
+        if View.dialog != "" && View.dialog != "contexts" && View.dialog != "zoom" && View.dialog != "settings": Modal { }
     }
 }

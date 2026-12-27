@@ -1,7 +1,7 @@
 import { ListView, ScrollView, Spinner } from "std-widgets.slint";
 import { Theme } from "theme.slint";
 import { View } from "state.slint";
-import { Button, Label, Glyph, Check, Field } from "controls.slint";
+import { Button, Label, Glyph, Field } from "controls.slint";
 
 component Caption inherits HorizontalLayout {
     in property <string> label;
@@ -192,69 +192,19 @@ component RunForm inherits VerticalLayout {
     }
 }
 
-component SettingsForm inherits VerticalLayout {
-    in-out property <bool> dark;
-    in-out property <bool> grouped;
-    in-out property <int> interval;
-    spacing: 18px;
-    HorizontalLayout {
-        spacing: 8px;
-        Label { text: "Appearance"; font-weight: 600; horizontal-stretch: 1; }
-        Button {
-            width: 88px; label: "Light"; icon: @image-url("icons/sun.svg");
-            active: !root.dark; clicked => { root.dark = false; }
-        }
-        Button {
-            width: 88px; label: "Dark"; icon: @image-url("icons/moon.svg");
-            active: root.dark; clicked => { root.dark = true; }
-        }
-    }
-    HorizontalLayout {
-        spacing: 9px;
-        Check { checked: root.grouped; clicked => { root.grouped = !root.grouped; } }
-        Label {
-            text: "Group containers by Compose project";
-            TouchArea { mouse-cursor: pointer; clicked => { root.grouped = !root.grouped; } }
-        }
-    }
-    VerticalLayout {
-        spacing: 8px;
-        Caption { label: "Automatic refresh"; }
-        HorizontalLayout {
-            spacing: 6px;
-            alignment: start;
-            for seconds in [0, 2, 5, 10, 30]: Button {
-                label: seconds == 0 ? "Manual" : seconds + " s";
-                active: root.interval == seconds;
-                clicked => { root.interval = seconds; }
-            }
-        }
-    }
-    if View.prompt != "": VerticalLayout {
-        spacing: 7px;
-        Caption { label: "Docker Engine"; }
-        Message { message: View.prompt; limit: 125px; }
-    }
-}
-
 export component Modal inherits Rectangle {
     private property <bool> short: root.height < 500px;
     private property <length> inset: root.width < 600px ? 15px : 21px;
     private property <bool> deleting: View.dialog == "delete";
     private property <bool> run: View.dialog == "run";
-    private property <bool> settings: View.dialog == "settings";
-    private property <bool> working: View.busy && !root.settings;
+    private property <bool> working: View.busy;
     private property <bool> building: View.dialog == "build";
     private property <bool> exporting: View.dialog == "export";
     private property <bool> cloning: View.dialog == "clone";
     private property <bool> ready: !root.working
         && (!(root.building || root.exporting) || View.target != "")
-        && (root.deleting || root.settings || root.building || View.input != "");
-    // Don't commit changed preferences if the user cancels.
-    private property <bool> dark: Theme.dark;
-    private property <bool> grouped: View.grouped;
-    private property <int> interval: View.interval;
-    private property <string> title: root.deleting ? "Confirm deletion" : root.settings ? "Settings"
+        && (root.deleting || root.building || View.input != "");
+    private property <string> title: root.deleting ? "Confirm deletion"
         : root.run ? "Run container" : View.dialog == "pull" ? "Pull image"
         : root.exporting ? (View.page == 3 ? "Export volume" : View.page == 1 ? "Export image" : "Export")
         : root.building ? "Build image" : root.cloning ? "Clone volume"
@@ -265,11 +215,6 @@ export component Modal inherits Rectangle {
     }
     function submit() {
         if !root.ready { return; }
-        if root.settings {
-            Theme.dark = root.dark;
-            View.grouped = root.grouped;
-            View.interval = root.interval;
-        }
         View.submit();
     }
 
@@ -278,7 +223,7 @@ export component Modal inherits Rectangle {
     accessible-label: root.title;
     TouchArea { scroll-event(_) => { accept } }
     FocusScope {
-        init => { if root.deleting || root.settings || root.exporting { self.focus(); } }
+        init => { if root.deleting || root.exporting { self.focus(); } }
         capture-key-pressed(e) => {
             if e.text == Key.Escape { root.close(); return accept; }
             if root.working { return accept; }
@@ -287,7 +232,7 @@ export component Modal inherits Rectangle {
         }
         Rectangle {
             width: min(root.width - (root.width < 600px ? 24px : 44px),
-                root.run || (root.deleting && View.page == 4) ? 704px : root.settings ? 516px : 500px);
+                root.run || (root.deleting && View.page == 4) ? 704px : 500px);
             height: min(root.height - 20px, 615px, sheet.preferred-height + 2px);
             border-radius: 12px;
             border-color: Theme.line;
@@ -308,7 +253,6 @@ export component Modal inherits Rectangle {
                         colorize: root.deleting ? Theme.red : Theme.accent;
                         source: root.deleting ? @image-url("icons/trash-2.svg")
                             : root.run ? @image-url("icons/play.svg")
-                            : root.settings ? @image-url("icons/settings.svg")
                             : root.building ? @image-url("icons/hammer.svg")
                             : root.cloning ? @image-url("icons/copy.svg")
                             : root.exporting ? @image-url("icons/save.svg")
@@ -336,15 +280,10 @@ export component Modal inherits Rectangle {
                         x: 0; y: 0; width: scroll.visible-width; height: self.preferred-height;
                         padding: root.inset; padding-top: root.short ? 12px : 17px;
                         padding-bottom: root.short ? 12px : 19px; spacing: 13px;
-                        if !root.settings && View.prompt != "": Message {
+                        if View.prompt != "": Message {
                             message: View.prompt;
                             limit: root.run ? 38px : root.deleting ? 210px : 100px;
                             ink: root.deleting ? Theme.text : Theme.muted;
-                        }
-                        if root.settings: SettingsForm {
-                            dark <=> root.dark;
-                            grouped <=> root.grouped;
-                            interval <=> root.interval;
                         }
                         if root.run: RunForm { window-height: root.height; }
                         if root.building || root.exporting: VerticalLayout {
@@ -356,7 +295,7 @@ export component Modal inherits Rectangle {
                                 limit: 90px;
                             }
                         }
-                        if !root.run && !root.deleting && !root.settings && !root.exporting: InputRow {
+                        if !root.run && !root.deleting && !root.exporting: InputRow {
                             init => { self.focus(); }
                             label: root.cloning ? "New volume name" : root.building ? "Image tag"
                                 : View.dialog == "create" ? "Volume name" : View.dialog == "tag" ? "New image tag" : "Image reference";

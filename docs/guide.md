@@ -109,7 +109,9 @@ On a Mac, use **⌘** in place of **Ctrl**. **⌘W** closes the window.
 
 ## Settings and rendering
 
-Click the percentage at the bottom right to set zoom from 75% to 150%. Change the refresh interval in **Settings**. Automatic refreshes of **Volumes** and **Disk Usage** run at most once every 30 seconds.
+Click the gear in the sidebar to open **Settings**. Choose a theme, refresh interval and whether to group containers by Compose project. **Save** applies the changes. **Esc** or a click outside the panel discards them.
+
+Click the percentage at the bottom right to set zoom from 75% to 150%. Automatic refreshes of **Volumes** and **Disk Usage** run at most once every 30 seconds.
 
 | Platform | Settings file |
 | --- | --- |

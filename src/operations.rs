@@ -1,6 +1,6 @@
 use crate::{
     AppWindow, Refresh, State, View, details, docker, logs, notice, refresh,
-    resources::{bytes, image_ref, model, short, strings},
+    resources::{image_ref, model, short, strings},
     set_page, work,
 };
 use anyhow::{Context, Result, ensure};
@@ -172,25 +172,6 @@ pub fn handle(ui: &AppWindow, state: &State, action: &str, key: &str) {
             };
             ui.invoke_copy(text.into());
             notice(ui, "Copied to clipboard", false);
-        }
-        "settings" => {
-            let d = state.borrow();
-            let e = &d.engine;
-            let text = if e.version.is_empty() {
-                "Docker Engine unavailable".to_string()
-            } else {
-                format!(
-                    "Docker Engine {}   ·   Context {}\n{}   ·   {}   ·   {}\n{} CPUs   ·   {} memory",
-                    e.version,
-                    e.context,
-                    e.name,
-                    e.os,
-                    e.arch,
-                    e.cpus,
-                    bytes(e.memory)
-                )
-            };
-            dialog(ui, action, key, &text, "Save");
         }
         _ if v.get_busy() => notice(ui, "A Docker operation is already in progress.", true),
         "build" => work(
@@ -695,7 +676,7 @@ fn parse_run(ports: &str, mounts: &str, command: &str) -> Result<docker::RunOpti
 
 pub fn submit(ui: &AppWindow, state: &State) {
     let v = ui.global::<View>();
-    if v.get_busy() && v.get_dialog() != "settings" {
+    if v.get_busy() {
         return;
     }
     let kind = v.get_dialog();
@@ -703,11 +684,6 @@ pub fn submit(ui: &AppWindow, state: &State) {
     let target = v.get_target().to_string();
     let input = v.get_input().trim().to_owned();
     match kind.as_str() {
-        "settings" => {
-            v.invoke_persist();
-            v.set_dialog("".into());
-            state.borrow_mut().render(ui);
-        }
         "delete" if page == 1 => {
             let previous = {
                 let keys: HashSet<_> = target.lines().collect();
