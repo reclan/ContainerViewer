@@ -2,8 +2,14 @@ use super::{Arc, Command, DockerProvider, Result};
 
 pub(super) struct Native;
 impl DockerProvider for Native {
+    #[cfg(not(target_os = "macos"))]
     fn command(&self) -> Result<Command> {
         Ok(Command::new("docker"))
+    }
+
+    #[cfg(target_os = "macos")]
+    fn command(&self) -> Result<Command> {
+        super::macos::command()
     }
 }
 

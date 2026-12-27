@@ -4,6 +4,8 @@ use crate::platform::storage::{self, EnvFileProvider};
 use anyhow::Result;
 use std::{process::Command, sync::Arc};
 
+#[cfg(target_os = "macos")]
+mod macos;
 #[cfg(unix)]
 mod unix;
 #[cfg(windows)]

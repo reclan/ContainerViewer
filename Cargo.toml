@@ -1,11 +1,11 @@
 [package]
 name = "container-viewer"
-version = "0.1.8"
+version = "0.1.9"
 license = "GPL-3.0-only"
 edition = "2024"
 # Linux minimum. Windows requires Rust 1.100 for ChildExt (checked by build.rs).
 rust-version = "1.95"
-description = "A native Linux and Windows desktop client for Docker Engine"
+description = "A native Docker Engine client for Linux, Windows and macOS"
 
 [dependencies]
 fontique = { version = "0.12", features = ["fontconfig-dlopen"] }
