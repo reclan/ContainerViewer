@@ -1,12 +1,13 @@
 //! A WSL entry is a separate engine. Pin it in the worker snapshot like a
 //! native context. Listing distributions must never boot one or run its CLI.
-use super::{DockerProvider, EnvFileProvider, storage};
+use super::{ContextList, DockerProvider, EnvFileProvider, storage};
 use crate::docker::cli;
 use anyhow::{Context, Result, ensure};
 use std::{env, path::PathBuf, process::Command, sync::Arc};
 
 // ':' cannot occur in a valid native context name.
 const PREFIX: &str = "WSL: ";
+const NO_CLI: &str = "Docker CLI not found. Press Ctrl+K to select WSL or add docker.exe to PATH.";
 
 pub(super) struct Native;
 impl DockerProvider for Native {
@@ -14,10 +15,10 @@ impl DockerProvider for Native {
         // Do not search the working directory or a portable EXE's downloads folder.
         let paths = env::var_os("PATH").unwrap_or_default();
         let exe = env::split_paths(&paths)
-        .filter(|dir| dir.is_absolute())
-        .map(|dir| dir.join("docker.exe"))
-        .find(|exe| exe.is_file())
-        .context("Docker CLI not found. Add docker.exe to PATH or select a WSL distribution with Ctrl+K.")?;
+            .filter(|dir| dir.is_absolute())
+            .map(|dir| dir.join("docker.exe"))
+            .find(|exe| exe.is_file())
+            .context(NO_CLI)?;
         Ok(Command::new(exe))
     }
 }
@@ -32,11 +33,11 @@ fn run_tool(command: Command, args: &[&str], seconds: u64) -> Result<Vec<u8>> {
     Ok(stdout)
 }
 
-fn wsl() -> Result<Command> {
+fn wsl() -> Result<Option<Command>> {
     let root = PathBuf::from(env::var_os("SystemRoot").context("Windows directory not found")?);
     let exe = root.join(r"System32\wsl.exe");
-    ensure!(exe.is_absolute() && exe.is_file(), "WSL is not installed.");
-    Ok(Command::new(exe))
+    ensure!(exe.is_absolute(), "Invalid Windows directory.");
+    Ok(exe.try_exists()?.then(|| Command::new(exe)))
 }
 
 fn valid_distro(name: &str) -> bool {
@@ -76,22 +77,60 @@ fn distributions(raw: &[u8]) -> Result<Vec<String>> {
         .collect())
 }
 
-pub(super) fn contexts(native: Result<Vec<(String, String)>>) -> Result<Vec<(String, String)>> {
-    let distros = wsl()
-        .and_then(|cmd| run_tool(cmd, &["--list", "--quiet"], 6))
-        .and_then(|raw| distributions(&raw))
-        .unwrap_or_default();
-    if distros.is_empty() {
-        return native;
-    }
-    let mut entries = native.unwrap_or_default();
+fn list_distributions() -> Result<Vec<String>> {
+    // WSL is optional. A missing executable is normal on a Windows-only host.
+    let Some(cmd) = wsl()? else {
+        return Ok(Vec::new());
+    };
+    distributions(&run_tool(cmd, &["--list", "--quiet"], 6)?)
+}
+
+pub(super) fn contexts(native: Result<Vec<(String, String)>>) -> Result<ContextList> {
+    merge_contexts(native, list_distributions())
+}
+
+fn merge_contexts(
+    native: Result<Vec<(String, String)>>,
+    distros: Result<Vec<String>>,
+) -> Result<ContextList> {
+    let (mut entries, distros, warning) = match (native, distros) {
+        (Ok(entries), Ok(distros)) => (entries, distros, None),
+        (Ok(entries), Err(_)) => {
+            ensure!(
+                !entries.is_empty(),
+                "No Windows contexts found. Could not list WSL distributions. Press F5 to retry."
+            );
+            (
+                entries,
+                Vec::new(),
+                Some(
+                    "Could not list WSL distributions. Choose a Windows context or press F5 to retry.",
+                ),
+            )
+        }
+        (Err(error), Ok(distros)) => {
+            if distros.is_empty() {
+                return Err(error);
+            }
+            (
+                Vec::new(),
+                distros,
+                Some(
+                    "Windows contexts unavailable. Choose a WSL distribution or press F5 to retry.",
+                ),
+            )
+        }
+        (Err(error), Err(_)) => {
+            anyhow::bail!("{error} Could not list WSL distributions. Press F5 to retry.")
+        }
+    };
     entries.extend(distros.into_iter().map(|name| {
         (
             format!("{PREFIX}{name}"),
             "Docker in WSL · default context".into(),
         )
     }));
-    Ok(entries)
+    Ok(ContextList { entries, warning })
 }
 
 pub(super) fn alternative(name: &str) -> Result<Option<Arc<dyn DockerProvider>>> {
@@ -109,7 +148,7 @@ struct Wsl {
 impl Wsl {
     fn exec(&self) -> Result<Command> {
         let distro = &self.label[PREFIX.len()..];
-        let mut cmd = wsl()?;
+        let mut cmd = wsl()?.context("WSL is not installed.")?;
         cmd.args(["--distribution", distro, "--cd", "~", "--exec"]);
         Ok(cmd)
     }
@@ -154,6 +193,37 @@ impl DockerProvider for Wsl {
 #[cfg(test)]
 mod tests {
     use super::*;
+
+    #[test]
+    fn unavailable_wsl_keeps_windows_connections_visible() {
+        let native = vec![("work".into(), "ssh://host".into())];
+        let none = merge_contexts(Ok(native.clone()), Ok(Vec::new())).unwrap();
+        assert_eq!(none.entries, native);
+        assert!(none.warning.is_none());
+        let failed = merge_contexts(Ok(native.clone()), distributions(&[0xff, 0xfe, 0])).unwrap();
+        assert_eq!(failed.entries, native);
+        let warning = failed.warning.unwrap();
+        assert!(warning.contains("WSL") && warning.contains("F5"));
+        let both = merge_contexts(Ok(native), Ok(vec!["Ubuntu".into()])).unwrap();
+        assert_eq!(both.entries[0].0, "work");
+        assert_eq!(both.entries[1].0, "WSL: Ubuntu");
+        assert!(both.warning.is_none());
+    }
+
+    #[test]
+    fn missing_docker_keeps_wsl_selectable_and_explains_recovery() {
+        let missing = || Err(anyhow::anyhow!(NO_CLI));
+        let list = merge_contexts(missing(), Ok(vec!["Dev".into()])).unwrap();
+        assert_eq!(list.entries[0].0, "WSL: Dev");
+        assert!(list.warning.unwrap().contains("Choose a WSL distribution"));
+        let error = merge_contexts(missing(), Err(anyhow::anyhow!("timeout")))
+            .err()
+            .unwrap();
+        assert!(error.to_string().contains("Ctrl+K") && error.to_string().contains("F5"));
+        assert!(merge_contexts(missing(), Ok(Vec::new())).is_err());
+        assert!(merge_contexts(Ok(Vec::new()), Err(anyhow::anyhow!("timeout"))).is_err());
+    }
+
     #[test]
     fn list_handles_both_wsl_encodings_and_omits_internals() {
         let names = "Ubuntu-24.04\r\ndocker-desktop\r\ndocker-desktop-data\r\nDev Linux\r\n";

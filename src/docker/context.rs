@@ -9,7 +9,8 @@ use std::{
     env,
     ffi::OsString,
     process::Command,
-    sync::{Arc, LazyLock, Mutex, OnceLock, Weak},
+    sync::{Arc, LazyLock, Mutex, Weak},
+    time::{Duration, Instant},
 };
 
 // Distinguish a direct host from a named context literally called DOCKER_HOST.
@@ -24,7 +25,7 @@ struct Target {
 struct Session {
     provider: Arc<dyn DockerProvider>,
     target: Mutex<Option<Target>>,
-    endpoint: OnceLock<String>,
+    endpoint: Mutex<Endpoint>,
     volume_count: super::disk::VolumeCount,
 }
 
@@ -33,7 +34,7 @@ impl Default for Session {
         Self {
             provider: providers::native(),
             target: Mutex::default(),
-            endpoint: OnceLock::default(),
+            endpoint: Mutex::default(),
             volume_count: Default::default(),
         }
     }
@@ -182,10 +183,20 @@ fn endpoint_label(uri: &str) -> String {
     .to_owned()
 }
 
-/// List local CLI contexts independently of the current daemon's availability.
-/// The empty key represents the original DOCKER_HOST when explicitly configured.
-pub fn contexts() -> Result<Vec<(String, String)>> {
+pub struct ContextList {
+    /// The empty key represents the original DOCKER_HOST when explicitly configured.
+    pub entries: Vec<(String, String)>,
+    /// A provider failed, but the remaining entries are usable.
+    pub warning: Option<&'static str>,
+}
+
+/// Discover available connections independently of the current daemon's availability.
+pub fn discover_contexts() -> Result<ContextList> {
     providers::contexts(native_contexts())
+}
+
+pub fn contexts() -> Result<Vec<(String, String)>> {
+    Ok(discover_contexts()?.entries)
 }
 
 fn native_contexts() -> Result<Vec<(String, String)>> {
@@ -263,7 +274,9 @@ impl Target {
         let mut context = context.filter(|s| !s.is_empty());
         let host = host.filter(|s| !s.is_empty());
         if context.is_none() && host.is_none() {
-            let raw = discover().context("Cannot determine the active Docker context")?;
+            // The window displays the outer error. Preserve the provider's
+            // recovery instructions when its CLI is missing.
+            let raw = discover()?;
             let name = raw.trim_end_matches(['\r', '\n']);
             ensure!(
                 !name.trim().is_empty() && !name.contains(['\0', '\n', '\r', '\u{fffd}']),
@@ -328,7 +341,7 @@ impl Target {
         Ok(command)
     }
 
-    fn display_endpoint(&self, context: &str, inspect: impl FnOnce() -> Option<String>) -> String {
+    fn endpoint(&self, inspect: impl FnOnce() -> Option<String>) -> Option<String> {
         // Named contexts take precedence over DOCKER_HOST, except for Docker's
         // special default context, which is itself configured by DOCKER_HOST.
         let host = if let Some(host) = self.direct_host() {
@@ -338,8 +351,46 @@ impl Target {
         };
         // Remote URIs can include usernames, credentials or query parameters.
         host.as_deref()
+            .filter(|s| !s.trim().is_empty())
             .map(endpoint_label)
-            .unwrap_or_else(|| format!("Context {context}"))
+    }
+}
+
+// Only a successful lookup is permanent. A failed inspect may take several
+// seconds itself, so start the retry delay after it finishes.
+#[derive(Default)]
+enum Endpoint {
+    #[default]
+    Unknown,
+    Retry {
+        at: Instant,
+        delay: Duration,
+    },
+    Resolved(String),
+}
+
+impl Endpoint {
+    fn display(
+        &mut self,
+        context: &str,
+        now: impl Fn() -> Instant,
+        resolve: impl FnOnce() -> Option<String>,
+    ) -> String {
+        let delay = match self {
+            Self::Resolved(label) => return label.clone(),
+            Self::Retry { at, .. } if now() < *at => return format!("Context {context}"),
+            Self::Retry { delay, .. } => (*delay * 2).min(Duration::from_secs(60)),
+            Self::Unknown => Duration::from_secs(5),
+        };
+        if let Some(label) = resolve() {
+            *self = Self::Resolved(label.clone());
+            return label;
+        }
+        *self = Self::Retry {
+            at: now() + delay,
+            delay,
+        };
+        format!("Context {context}")
     }
 }
 
@@ -390,29 +441,31 @@ pub fn context_name() -> Result<String> {
 pub(super) fn description(reported: &str) -> Result<(String, String)> {
     let target = session()?;
     let name = target.name(reported);
-    // Resolve the bound context only once, when the info panel first needs it.
     let session = snapshot().session;
-    let endpoint = session.endpoint.get_or_init(|| {
-        target.display_endpoint(name, || {
-            super::cli::json(
-                &[
-                    "context",
-                    "inspect",
-                    "--format",
-                    "{{json .Endpoints.docker.Host}}",
-                    "--",
-                    name,
-                ],
-                5,
-            )
-            .ok()?
-            .as_str()
-            .map(str::to_owned)
-        })
-    });
+    let inspect = || {
+        cli::json(
+            &[
+                "context",
+                "inspect",
+                "--format",
+                "{{json .Endpoints.docker.Host}}",
+                "--",
+                name,
+            ],
+            5,
+        )
+        .ok()?
+        .as_str()
+        .map(str::to_owned)
+    };
+    let endpoint = session
+        .endpoint
+        .lock()
+        .unwrap_or_else(|e| e.into_inner())
+        .display(name, Instant::now, || target.endpoint(inspect));
     Ok((
         session.provider.label().unwrap_or(name).to_owned(),
-        endpoint.clone(),
+        endpoint,
     ))
 }
 
@@ -514,7 +567,11 @@ mod tests {
 
     #[test]
     fn fail_closed_on_discovery_error() {
-        assert!(Target::resolve(None, None, || anyhow::bail!("CLI unavailable")).is_err());
+        let hint = "CLI unavailable. Select another connection.";
+        let error = Target::resolve(None, None, || anyhow::bail!(hint))
+            .err()
+            .unwrap();
+        assert_eq!(error.to_string(), hint);
         for bad in ["", "   ", "a\nb"] {
             assert!(Target::resolve(None, None, || Ok(bad.into())).is_err());
         }
@@ -557,20 +614,58 @@ mod tests {
         let local = "unix:///run/user/1000/docker.sock";
         let remote = "ssh://someone:secret@example.com";
         let direct = Target::resolve(None, Some(local.into()), || panic!()).unwrap();
-        assert_eq!(direct.display_endpoint("default", || panic!()), local);
+        assert_eq!(direct.endpoint(|| panic!()).as_deref(), Some(local));
         let named =
             Target::resolve(Some("remote".into()), Some(local.into()), || panic!()).unwrap();
         assert_eq!(
-            named.display_endpoint("remote", || Some(remote.to_owned())),
-            "ssh://example.com"
+            named.endpoint(|| Some(remote.to_owned())).as_deref(),
+            Some("ssh://example.com")
         );
         let default =
             Target::resolve(Some("default".into()), Some(remote.into()), || panic!()).unwrap();
         assert_eq!(
-            default.display_endpoint("default", || panic!()),
-            "ssh://example.com"
+            default.endpoint(|| panic!()).as_deref(),
+            Some("ssh://example.com")
         );
         let missing = Target::resolve(Some("work".into()), None, || panic!()).unwrap();
-        assert_eq!(missing.display_endpoint("work", || None), "Context work");
+        assert!(missing.endpoint(|| None).is_none());
+        assert!(missing.endpoint(|| Some(" ".into())).is_none());
+    }
+
+    #[test]
+    fn endpoint_retries_back_off_then_keep_the_recovered_label() {
+        let target = Target::resolve(Some("work".into()), None, || panic!()).unwrap();
+        let mut cache = Endpoint::default();
+        let now = std::cell::Cell::new(Instant::now());
+        for seconds in [5, 10, 20, 40, 60, 60] {
+            let finished = now.get() + Duration::from_secs(5);
+            let label = cache.display(
+                "work",
+                || now.get(),
+                || {
+                    now.set(finished);
+                    target.endpoint(|| None)
+                },
+            );
+            assert_eq!(now.get(), finished, "skipped a scheduled retry");
+            assert_eq!(label, "Context work");
+            now.set(now.get() + Duration::from_secs(seconds - 1));
+            assert_eq!(
+                cache.display("work", || now.get(), || panic!("retried too soon")),
+                "Context work"
+            );
+            now.set(now.get() + Duration::from_secs(1));
+        }
+        let label = cache.display(
+            "work",
+            || now.get(),
+            || target.endpoint(|| Some("ssh://user:secret@work.example".into())),
+        );
+        assert_eq!(label, "ssh://work.example");
+        now.set(now.get() + Duration::from_secs(3600));
+        assert_eq!(
+            cache.display("work", || now.get(), || panic!("lost cache")),
+            label
+        );
     }
 }

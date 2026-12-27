@@ -808,7 +808,7 @@ dependencies = [
 
 [[package]]
 name = "container-viewer"
-version = "0.1.11"
+version = "0.1.12"
 dependencies = [
  "anyhow",
  "async-channel",

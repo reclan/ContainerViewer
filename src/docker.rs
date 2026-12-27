@@ -13,8 +13,8 @@ mod tests;
 
 pub use actions::*;
 pub use context::{
-    DIRECT_HOST_LABEL, ReadSlot, ReadTicket, Snapshot, command, context_name, contexts,
-    local_endpoint, snapshot, switch_context, terminal_command,
+    ContextList, DIRECT_HOST_LABEL, ReadSlot, ReadTicket, Snapshot, command, context_name,
+    contexts, discover_contexts, local_endpoint, snapshot, switch_context, terminal_command,
 };
 pub use disk::{
     disk, disk_reclaimable, volume_inventory, volume_inventory_with_preview, volume_usage, volumes,
