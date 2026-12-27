@@ -1,6 +1,6 @@
 # Руководство по ContainerViewer
 
-[English](guide.md) · [README](../README.ru.md) · [Скачать](https://github.com/reclan/ContainerViewer/releases/tag/v0.1.10)
+[English](guide.md) · [README](../README.ru.md) · [Скачать](https://github.com/reclan/ContainerViewer/releases/tag/v0.1.11)
 
 ContainerViewer работает через Docker CLI. Проверьте доступ к движку командой `docker version` под той же учётной записью, с которой запускаете приложение. В выводе должны быть разделы **Client** и **Server**. Для **Builds** проверьте также `docker buildx history ls`.
 
@@ -8,7 +8,7 @@ ContainerViewer работает через Docker CLI. Проверьте до�
 
 ## Windows 10 и 11 x64
 
-Запустите `container-viewer_0.1.10_x64_setup.exe` и откройте **ContainerViewer** через меню «Пуск». Установка действует только для текущего пользователя.
+Запустите `container-viewer_0.1.11_x64_setup.exe` и откройте **ContainerViewer** через меню «Пуск». Установка действует только для текущего пользователя.
 
 - Если Docker CLI установлен в Windows, убедитесь, что `docker.exe` доступен через `PATH`.
 - Если Docker работает в WSL2, нажмите **Ctrl+K** и выберите дистрибутив, например **WSL: Ubuntu-24.04**. Клиент использует контекст `default` внутри дистрибутива. Docker Desktop и WSLg не нужны. Для проверки в PowerShell выполните `wsl.exe -d Ubuntu-24.04 --exec docker --context default version`, подставив имя своего дистрибутива.
@@ -19,7 +19,7 @@ ContainerViewer работает через Docker CLI. Проверьте до�
 
 ## macOS
 
-Откройте `container-viewer_0.1.10_universal.dmg` и перетащите **ContainerViewer** в **Программы**. Один пакет подходит для Apple Silicon и Intel с macOS 13 и новее. У приложения локальная подпись ad hoc без заверения Apple. macOS может заблокировать запуск скачанной копии.
+Откройте `container-viewer_0.1.11_universal.dmg` и перетащите **ContainerViewer** в **Программы**. Один пакет подходит для Apple Silicon и Intel с macOS 13 и новее. У приложения локальная подпись ad hoc без заверения Apple. macOS может заблокировать запуск скачанной копии.
 
 Запустите виртуальную машину с Docker или выберите удалённый контекст по **⌘K**. При запуске из Finder приложение дополнительно ищет `docker` в `~/.docker/bin`, `/opt/homebrew/bin`, `/usr/local/bin` и `/Applications/Docker.app/Contents/Resources/bin`. Если CLI установлен в другом месте, выполните `/Applications/ContainerViewer.app/Contents/MacOS/container-viewer` в терминале, где работает `docker version`.
 
@@ -30,7 +30,7 @@ ContainerViewer работает через Docker CLI. Проверьте до�
 В Ubuntu или Debian откройте терминал в папке загрузок. Выберите пакет по выводу `dpkg --print-architecture`. Для DGX Spark нужен `arm64`.
 
 ```sh
-sudo apt install "./container-viewer_0.1.10_$(dpkg --print-architecture).deb"
+sudo apt install "./container-viewer_0.1.11_$(dpkg --print-architecture).deb"
 container-viewer
 ```
 
@@ -125,7 +125,7 @@ SLINT_BACKEND=winit-femtovg container-viewer
 
 ## Сборка из исходников
 
-Для [Windows](https://github.com/reclan/ContainerViewer/blob/v0.1.10/packaging/windows/README.ru.md) и [macOS](https://github.com/reclan/ContainerViewer/blob/v0.1.10/packaging/macos/README.ru.md) есть отдельные инструкции. В Linux нужны Rust 1.95 или новее и системный линковщик. Выполните команды в корне репозитория.
+Для [Windows](https://github.com/reclan/ContainerViewer/blob/v0.1.11/packaging/windows/README.ru.md) и [macOS](https://github.com/reclan/ContainerViewer/blob/v0.1.11/packaging/macos/README.ru.md) есть отдельные инструкции. В Linux нужны Rust 1.95 или новее и системный линковщик. Выполните команды в корне репозитория.
 
 ```sh
 cargo test --locked
