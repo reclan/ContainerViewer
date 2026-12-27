@@ -1,8 +1,8 @@
-# Сборка ContainerViewer для macOS
+# Build for macOS
 
-Один образ DMG содержит приложение для Apple Silicon и Intel. По умолчанию минимальная версия системы — macOS 13.0. Для сборки на Mac нужны Xcode Command Line Tools и Rust через rustup.
+[Русский](README.ru.md) · [Project README](../../README.md)
 
-Из корня репозитория выполните
+One DMG supports Apple Silicon and Intel Macs running macOS 13 or later. Install Xcode Command Line Tools on your Mac and use rustup to install Rust 1.95 or later. Run these commands from the repository root.
 
 ```sh
 rustup target add aarch64-apple-darwin x86_64-apple-darwin
@@ -10,8 +10,8 @@ rustup target add aarch64-apple-darwin x86_64-apple-darwin
 open target/ContainerViewer.app
 ```
 
-Сценарий объединяет две архитектуры, добавляет значок и документацию, проверяет подпись приложения и целостность образа. Файл `target/container-viewer_<версия>_universal.dmg` получает номер версии из `Cargo.toml`. Для установки откройте образ и перетащите **ContainerViewer** в **Applications**.
+The script builds both architectures, combines them into one app, then verifies the signature and disk image. To change the minimum macOS version, set `MACOSX_DEPLOYMENT_TARGET` before running the script.
 
-Сценарий каждый раз вызывает Cargo для обеих архитектур. Cargo повторно использует актуальные результаты сборки. Чтобы изменить минимальную версию macOS, задайте `MACOSX_DEPLOYMENT_TARGET` перед запуском сценария.
+To install, open `target/container-viewer_<version>_universal.dmg` and drag **ContainerViewer** to **Applications**. The version comes from `Cargo.toml`.
 
-Сценарий использует локальную подпись ad hoc. Для загруженного из интернета приложения macOS может заблокировать запуск. Подпись Developer ID и нотариальное заверение у Apple в эту сборку не входят. [Руководство Apple по распространению приложений](https://developer.apple.com/documentation/xcode/packaging-mac-software-for-distribution).
+The script signs the app locally with an ad hoc signature. It skips Developer ID signing and Apple notarization, so macOS may block downloaded copies.
