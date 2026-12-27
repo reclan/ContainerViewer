@@ -1,6 +1,7 @@
 //! Pin the CLI target selected when the session first connects. Another terminal
 //! may change the user's default context at any time, even during confirmation.
 use super::cli::{self, Fields};
+use super::provider::{self as providers, DockerProvider};
 use anyhow::{Context, Result, ensure};
 use regex::Regex;
 use std::{
@@ -20,11 +21,26 @@ struct Target {
     host: Option<OsString>,
 }
 
-#[derive(Default)]
 struct Session {
+    provider: Arc<dyn DockerProvider>,
     target: Mutex<Option<Target>>,
     endpoint: OnceLock<String>,
     volume_count: super::disk::VolumeCount,
+}
+
+impl Default for Session {
+    fn default() -> Self {
+        Self {
+            provider: providers::native(),
+            target: Mutex::default(),
+            endpoint: OnceLock::default(),
+            volume_count: Default::default(),
+        }
+    }
+}
+
+pub(super) fn provider() -> Arc<dyn DockerProvider> {
+    snapshot().0.provider.clone()
 }
 
 /// Capture before spawning a worker so all its commands stay on the same engine.
@@ -74,7 +90,23 @@ fn socket_uri(uri: &str) -> Option<&str> {
     (path.starts_with("unix:///") && !path.chars().any(char::is_control)).then_some(path)
 }
 
+fn local_pipe(uri: &str) -> bool {
+    uri.strip_prefix("npipe:////./pipe/").is_some_and(|name| {
+        !name.is_empty()
+            && name
+                .bytes()
+                .all(|b| b.is_ascii_alphanumeric() || b"_.-".contains(&b))
+    })
+}
+
+pub fn local_endpoint(uri: &str) -> bool {
+    socket_uri(uri).is_some() || local_pipe(uri)
+}
+
 fn endpoint_label(uri: &str) -> String {
+    if local_pipe(uri) {
+        return uri.to_owned();
+    }
     if let Some(socket) = socket_uri(uri) {
         return socket.to_owned();
     }
@@ -98,6 +130,10 @@ fn endpoint_label(uri: &str) -> String {
 /// List local CLI contexts independently of the current daemon's availability.
 /// The empty key represents the original DOCKER_HOST when explicitly configured.
 pub fn contexts() -> Result<Vec<(String, String)>> {
+    providers::contexts(native_contexts())
+}
+
+fn native_contexts() -> Result<Vec<(String, String)>> {
     let lookup = Snapshot::new(Target {
         context: Some("default".into()),
         host: None,
@@ -125,6 +161,16 @@ pub fn contexts() -> Result<Vec<(String, String)>> {
 /// Probe privately, publishing the new session only after a successful connection.
 /// Existing workers keep the old session, including its own metadata caches.
 pub fn switch_context(name: &str) -> Result<super::Info> {
+    if let Some(provider) = providers::alternative(name)? {
+        return connect(Snapshot(Arc::new(Session {
+            provider,
+            target: Mutex::new(Some(Target {
+                context: Some("default".into()),
+                host: None,
+            })),
+            ..Session::default()
+        })));
+    }
     let target = if name.is_empty() {
         Target {
             context: None,
@@ -140,7 +186,10 @@ pub fn switch_context(name: &str) -> Result<super::Info> {
             host: None,
         }
     };
-    let candidate = Snapshot::new(target);
+    connect(Snapshot::new(target))
+}
+
+fn connect(candidate: Snapshot) -> Result<super::Info> {
     let info = candidate.run(super::info)?;
     ensure!(
         !info.version.trim().is_empty(),
@@ -206,11 +255,10 @@ impl Target {
             .unwrap_or(reported)
     }
 
-    fn terminal(&self, terminal: &str, separator: &str) -> Result<Command> {
+    fn terminal(&self, cmd: Command) -> Result<Command> {
         // Some emulators delegate to an existing desktop process. Pass the target
         // directly to its Docker invocation as well as to the emulator's environment.
-        let mut command = self.apply(Command::new(terminal));
-        command.args([separator, "docker"]);
+        let mut command = self.apply(cmd);
         if let Some(host) = self.direct_host() {
             // Terminal and docker argv are visible to other processes. Falling
             // back to an emulator's inherited environment could target a different host.
@@ -261,17 +309,27 @@ fn session() -> Result<Target> {
     Ok(selected)
 }
 
-pub fn command() -> Result<Command> {
-    Ok(session()?.apply(Command::new("docker")))
+pub(super) fn unbound_command() -> Result<Command> {
+    providers::native().command()
 }
 
-pub fn terminal_command(terminal: &str, separator: &str) -> Result<Command> {
-    session()?.terminal(terminal, separator)
+pub fn command() -> Result<Command> {
+    let snap = snapshot();
+    snap.run(|| Ok(session()?.apply(snap.0.provider.command()?)))
+}
+
+pub fn terminal_command() -> Result<Command> {
+    let active = snapshot();
+    active.run(|| session()?.terminal(active.0.provider.command()?))
 }
 
 /// Resolve the selected CLI context without contacting the Docker Engine.
 pub fn context_name() -> Result<String> {
-    Ok(session()?.name("default").to_owned())
+    let active = provider();
+    Ok(active
+        .label()
+        .unwrap_or(session()?.name("default"))
+        .to_owned())
 }
 
 pub(super) fn description(reported: &str) -> Result<(String, String)> {
@@ -297,7 +355,10 @@ pub(super) fn description(reported: &str) -> Result<(String, String)> {
             .map(str::to_owned)
         })
     });
-    Ok((name.to_owned(), endpoint.clone()))
+    Ok((
+        session.0.provider.label().unwrap_or(name).to_owned(),
+        endpoint.clone(),
+    ))
 }
 
 #[cfg(test)]
@@ -307,6 +368,10 @@ mod tests {
 
     #[test]
     fn endpoint_labels_never_echo_unrecognized_urls_or_credentials() {
+        let local = "npipe:////./pipe/dockerDesktopLinuxEngine";
+        assert_eq!(endpoint_label(local), local);
+        assert!(!local_endpoint("npipe:////other/pipe/docker_engine"));
+        assert!(!endpoint_label("npipe:////./pipe/foo?token=secret").contains("secret"));
         assert_eq!(
             endpoint_label("unix:///run/docker.sock?token=secret"),
             "unix:///run/docker.sock"
@@ -332,23 +397,19 @@ mod tests {
             Some(OsStr::new("session-a"))
         );
         assert_eq!(env_of(&docker, "DOCKER_HOST"), None);
-        let terminal = target.terminal("terminal", "--").unwrap();
-        assert!(
-            terminal
-                .get_args()
-                .eq(["--", "docker", "--context", "session-a"])
-        );
+        let terminal = target.terminal(Command::new("docker")).unwrap();
+        assert!(terminal.get_args().eq(["--context", "session-a"]));
     }
 
     #[test]
     fn explicit_overrides_skip_discovery() {
         let host = OsString::from("unix:///tmp/engine.sock");
         let direct = Target::resolve(None, Some(host.clone()), || panic!()).unwrap();
-        let terminal = direct.terminal("terminal", "-e").unwrap();
+        let terminal = direct.terminal(Command::new("docker")).unwrap();
         assert!(
             terminal
                 .get_args()
-                .eq(["-e", "docker", "--host", "unix:///tmp/engine.sock"])
+                .eq(["--host", "unix:///tmp/engine.sock"])
         );
         let named =
             Target::resolve(Some("explicit".into()), Some(host.clone()), || panic!()).unwrap();
@@ -378,7 +439,10 @@ mod tests {
         ] {
             for context in [None, Some("default".into())] {
                 let direct = Target::resolve(context, Some(host.into()), || panic!()).unwrap();
-                let error = direct.terminal("terminal", "--").unwrap_err().to_string();
+                let error = direct
+                    .terminal(Command::new("docker"))
+                    .unwrap_err()
+                    .to_string();
                 assert!(!error.contains("secret") && !error.contains("alice"));
                 assert_eq!(
                     Snapshot::new(direct).run(context_name).unwrap(),
@@ -392,12 +456,8 @@ mod tests {
             || panic!(),
         )
         .unwrap();
-        let terminal = named.terminal("terminal", "--").unwrap();
-        assert!(
-            terminal
-                .get_args()
-                .eq(["--", "docker", "--context", "work"])
-        );
+        let terminal = named.terminal(Command::new("docker")).unwrap();
+        assert!(terminal.get_args().eq(["--context", "work"]));
         assert_eq!(Snapshot::new(named).run(context_name).unwrap(), "work");
     }
 

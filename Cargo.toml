@@ -2,8 +2,9 @@
 name = "container-viewer"
 version = "0.1.7"
 edition = "2024"
+# Linux minimum. Windows requires Rust 1.100 for ChildExt (checked by build.rs).
 rust-version = "1.95"
-description = "A native Linux desktop client for Docker Engine"
+description = "A native Linux and Windows desktop client for Docker Engine"
 
 [dependencies]
 fontique = { version = "0.12", features = ["fontconfig-dlopen"] }
@@ -14,7 +15,7 @@ tar = { version = "0.4", default-features = false }
 blocking = "1"
 chrono = "0.4"
 regex = "1"
-rustix = { version = "1", features = ["event", "fs", "process"] }
+getrandom = { version = "0.4", features = ["std"] }
 serde = {version = "1", features = ["derive"]}
 serde_json = "1"
 shell-words = "1"
@@ -23,7 +24,27 @@ slint = { version = "=1.19.1", default-features = false, features = ["std","comp
 wait-timeout = "0.2"
 rfd = {version = "0.15", default-features = false, features = ["xdg-portal","async-std"]}
 
+[target.'cfg(unix)'.dependencies]
+rustix = { version = "1", features = ["event", "fs", "process"] }
+
+[target.'cfg(windows)'.dependencies]
+windows-sys = { version = "0.61.2", features = [
+    "Win32_Foundation",
+    "Win32_Security",
+    "Win32_Security_Authorization",
+    "Win32_System_SystemServices",
+    "Win32_Storage_FileSystem",
+    "Win32_System_JobObjects",
+    "Win32_System_Pipes",
+    "Win32_System_SystemInformation",
+    "Win32_System_Threading",
+    "Win32_UI_Shell",
+    "Win32_UI_WindowsAndMessaging",
+] }
+
 [build-dependencies]
+version_check = "0.9.5"
+find-msvc-tools = "0.1.18"
 fontique = { version = "0.12", features = ["fontconfig-dlopen"] }
 slint-build = "=1.19.1"
 

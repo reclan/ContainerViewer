@@ -1,9 +1,11 @@
 #![recursion_limit = "512"]
+#![cfg_attr(windows, windows_subsystem = "windows")]
 slint::include_modules!();
 pub use container_viewer::docker;
 mod build_info;
 mod builds;
 mod contexts;
+mod desktop;
 mod details;
 mod disk;
 mod logs;
@@ -31,10 +33,7 @@ struct Settings {
     ui_zoom: i32,
 }
 fn prefs_path() -> Option<PathBuf> {
-    let dir = std::env::var_os("XDG_CONFIG_HOME")
-        .filter(|p| !p.is_empty())
-        .map(PathBuf::from)
-        .or_else(|| std::env::var_os("HOME").map(|p| PathBuf::from(p).join(".config")))?;
+    let dir = desktop::provider().config_dir()?;
     Some(dir.join("container-viewer/settings.json"))
 }
 fn persist(ui: &AppWindow) {
@@ -431,8 +430,17 @@ fn navigate(ui: &AppWindow, state: &State, page: i32) {
 fn main() -> anyhow::Result<()> {
     renderer::select()?;
     let ui = AppWindow::new()?;
-    // Match the desktop file so compositors can identify the app and its icon.
-    slint::set_xdg_app_id("container-viewer")?;
+    desktop::provider().register()?;
+    if container_viewer::platform::storage::provider()
+        .cleanup_env()
+        .is_err()
+    {
+        notice(
+            &ui,
+            "Could not clean up temporary Docker environment files.",
+            true,
+        );
+    }
     let view = ui.global::<View>();
     let mut saved_zoom = zoom::default_percent();
     if let Some(p) = prefs_path()

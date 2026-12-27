@@ -814,8 +814,10 @@ dependencies = [
  "base64",
  "blocking",
  "chrono",
+ "find-msvc-tools",
  "flate2",
  "fontique",
+ "getrandom 0.4.4",
  "regex",
  "rfd",
  "rustix 1.1.6",
@@ -826,7 +828,9 @@ dependencies = [
  "slint-build",
  "tar",
  "tempfile",
+ "version_check",
  "wait-timeout",
+ "windows-sys 0.61.2",
 ]
 
 [[package]]

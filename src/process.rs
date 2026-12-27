@@ -1,13 +1,9 @@
 //! Supervise one Docker CLI process and both pipes on the caller's worker thread.
-use anyhow::{Context, Result, ensure};
-use rustix::{
-    event::{PollFd, PollFlags, poll},
-    fs::{OFlags, fcntl_getfl, fcntl_setfl},
-    io::{Errno, read},
-    process::{Pid, Signal, kill_process_group},
-};
+mod provider;
+
+use anyhow::{Result, ensure};
+use provider::{Native, ProcessProvider, provider};
 use std::{
-    os::{fd::OwnedFd, unix::process::CommandExt},
     process::{Child, ChildStdin, Command, ExitStatus},
     time::{Duration, Instant},
 };
@@ -20,7 +16,7 @@ pub enum Chunk<'a> {
 
 pub struct Job {
     child: Option<Child>,
-    pipes: [Option<OwnedFd>; 2],
+    provider: Native,
     first: usize,
     deadline: Instant,
 }
@@ -28,22 +24,15 @@ pub struct Job {
 impl Job {
     pub fn spawn(command: &mut Command, timeout: Duration) -> Result<Self> {
         let deadline = Instant::now() + timeout;
-        let mut child = command
-            .process_group(0)
-            .spawn()
-            .context("Cannot start Docker CLI. Check that docker is in PATH")?;
-        let job = Self {
-            pipes: [
-                child.stdout.take().map(Into::into),
-                child.stderr.take().map(Into::into),
-            ],
+        let mut provider = provider();
+        let child = provider.spawn(command)?;
+        let mut job = Self {
             child: Some(child),
+            provider,
             first: 0,
             deadline,
         };
-        for pipe in job.pipes.iter().flatten() {
-            fcntl_setfl(pipe, fcntl_getfl(pipe)? | OFlags::NONBLOCK)?;
-        }
+        job.provider.attach(job.child.as_mut().unwrap())?;
         Ok(job)
     }
 
@@ -78,36 +67,17 @@ impl Job {
 
             // Alternate after each chunk so a busy stdout cannot starve stderr.
             for i in [self.first, 1 - self.first] {
-                let Some(pipe) = &self.pipes[i] else { continue };
-                match read(pipe, &mut *buf) {
-                    Ok(0) => self.pipes[i] = None,
-                    Ok(n) => {
-                        self.first = 1 - i;
-                        return Ok(Some(if i == 0 {
-                            Chunk::Stdout(&buf[..n])
-                        } else {
-                            Chunk::Stderr(&buf[..n])
-                        }));
-                    }
-                    Err(Errno::AGAIN | Errno::INTR) => {}
-                    Err(e) => return Err(e.into()),
+                if let Some(n) = self.provider.try_read(i, buf)? {
+                    self.first = 1 - i;
+                    return Ok(Some(if i == 0 {
+                        Chunk::Stdout(&buf[..n])
+                    } else {
+                        Chunk::Stderr(&buf[..n])
+                    }));
                 }
             }
-            let timeout = wait.try_into()?;
-            let ready = match &self.pipes {
-                [None, None] => return Ok(None),
-                [Some(a), Some(b)] => poll(
-                    &mut [PollFd::new(a, PollFlags::IN), PollFd::new(b, PollFlags::IN)],
-                    Some(&timeout),
-                ),
-                [Some(fd), None] | [None, Some(fd)] => {
-                    poll(&mut [PollFd::new(fd, PollFlags::IN)], Some(&timeout))
-                }
-            };
-            if let Err(e) = ready
-                && e != Errno::INTR
-            {
-                return Err(e.into());
+            if !self.provider.wait_for_data(wait)? {
+                return Ok(None);
             }
         }
     }
@@ -129,12 +99,8 @@ impl Job {
 impl Drop for Job {
     fn drop(&mut self) {
         if let Some(child) = &mut self.child {
-            // The unreaped leader pins this private process group. Never signal
-            // a numeric group ID after a successful wait could have freed it.
             drop(child.stdin.take());
-            if kill_process_group(Pid::from_child(child), Signal::KILL).is_err() {
-                let _ = child.kill();
-            }
+            self.provider.terminate(child);
             let _ = child.wait();
         }
     }

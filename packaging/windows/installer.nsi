@@ -1,0 +1,161 @@
+; Compile with NSIS 3 after a release build. See packaging/windows/README.md.
+Unicode true
+RequestExecutionLevel user
+ManifestDPIAware true
+ManifestSupportedOS all
+SetCompressor /SOLID lzma
+AllowSkipFiles off
+
+!include "MUI2.nsh"
+!include "x64.nsh"
+!include "WinVer.nsh"
+
+!define ROOT "..\.."
+!searchparse /file "${ROOT}\Cargo.toml" 'version = "' VERSION '"'
+!ifndef TARGET
+  !ifdef NSIS_WIN32_MAKENSIS
+    !define TARGET "x86_64-pc-windows-msvc"
+  !else
+    !define TARGET "x86_64-pc-windows-gnu"
+  !endif
+!endif
+!define APP "container-viewer.exe"
+!define UNINSTALL_KEY "Software\Microsoft\Windows\CurrentVersion\Uninstall\ContainerViewer"
+Name "ContainerViewer"
+OutFile "${ROOT}\target\container-viewer_${VERSION}_x64_setup.exe"
+InstallDir "$LOCALAPPDATA\Programs\ContainerViewer"
+InstallDirRegKey HKCU "${UNINSTALL_KEY}" "InstallLocation"
+VIProductVersion "${VERSION}.0"
+VIAddVersionKey "ProductName" "ContainerViewer"
+VIAddVersionKey "FileDescription" "ContainerViewer Setup"
+VIAddVersionKey "FileVersion" "${VERSION}"
+VIAddVersionKey "ProductVersion" "${VERSION}"
+VIAddVersionKey "LegalCopyright" "ContainerViewer contributors"
+
+!define MUI_ICON "container-viewer.ico"
+!define MUI_UNICON "container-viewer.ico"
+!define MUI_COMPONENTSPAGE_NODESC
+!insertmacro MUI_PAGE_COMPONENTS
+!insertmacro MUI_PAGE_INSTFILES
+!define MUI_FINISHPAGE_RUN "$INSTDIR\${APP}"
+!insertmacro MUI_PAGE_FINISH
+!insertmacro MUI_UNPAGE_CONFIRM
+!insertmacro MUI_UNPAGE_INSTFILES
+!insertmacro MUI_LANGUAGE "English"
+!insertmacro MUI_LANGUAGE "Russian"
+
+LangString Desktop ${LANG_ENGLISH} "Desktop shortcut"
+LangString Desktop ${LANG_RUSSIAN} "Ярлык на рабочем столе"
+LangString Unsupported ${LANG_ENGLISH} "ContainerViewer requires 64-bit Windows 10 or later."
+LangString Unsupported ${LANG_RUSSIAN} "Для ContainerViewer нужна 64-разрядная Windows 10 или новее."
+LangString InUse ${LANG_ENGLISH} "Close ContainerViewer and try again."
+LangString InUse ${LANG_RUSSIAN} "Закройте ContainerViewer и повторите попытку."
+LangString WrongFolder ${LANG_ENGLISH} "Use the registered installation folder for updates and removal, or an empty folder for a new installation."
+LangString WrongFolder ${LANG_RUSSIAN} "Для обновления и удаления используйте папку установленного приложения. Для новой установки нужна пустая папка."
+
+Function .onInit
+  ${IfNot} ${RunningX64}
+  ${OrIfNot} ${AtLeastWin10}
+    MessageBox MB_OK|MB_ICONSTOP "$(Unsupported)" /SD IDOK
+    Abort
+  ${EndIf}
+FunctionEnd
+
+; Never overwrite a pre-existing shortcut or claim it for uninstallation.
+!macro Shortcut Path Marker
+  ${IfNot} ${FileExists} "${Path}\ContainerViewer.lnk"
+    ClearErrors
+    CreateShortcut "${Path}\ContainerViewer.lnk" "$INSTDIR\${APP}"
+    ${IfNot} ${Errors}
+      WriteRegDWORD HKCU "${UNINSTALL_KEY}" "${Marker}" 1
+    ${EndIf}
+  ${EndIf}
+!macroend
+
+Section "ContainerViewer ${VERSION}" Core
+  SectionIn RO
+  SetRegView 64
+  SetShellVarContext current
+  ReadRegStr $0 HKCU "${UNINSTALL_KEY}" "InstallLocation"
+  ${If} $0 == ""
+    ${If} ${FileExists} "$INSTDIR\*.*"
+      System::Call 'shlwapi::PathIsDirectoryEmptyW(w "$INSTDIR") i .r1'
+      ${If} $1 == 0
+        MessageBox MB_OK|MB_ICONSTOP "$(WrongFolder)" /SD IDOK
+        Abort
+      ${EndIf}
+    ${EndIf}
+  ${ElseIf} $0 != "$INSTDIR"
+    MessageBox MB_OK|MB_ICONSTOP "$(WrongFolder)" /SD IDOK
+    Abort
+  ${EndIf}
+  ; Test write access without truncating the previous executable.
+  ${If} ${FileExists} "$INSTDIR\${APP}"
+    ClearErrors
+    FileOpen $0 "$INSTDIR\${APP}" a
+    ${If} ${Errors}
+      MessageBox MB_OK|MB_ICONSTOP "$(InUse)" /SD IDOK
+      Abort
+    ${EndIf}
+    FileClose $0
+  ${EndIf}
+  SetOutPath "$INSTDIR"
+  File "${ROOT}\target\${TARGET}\release\${APP}"
+  File "${ROOT}\README.md"
+  File "${ROOT}\ui\fonts\*-OFL.txt"
+  File /oname=Lucide-LICENSE.txt "${ROOT}\ui\icons\LICENSE"
+  File /oname=winit-LICENSE.txt "${ROOT}\vendor\winit\LICENSE"
+  File /oname=winit-CHANGES.md "${ROOT}\vendor\winit\CHANGES.md"
+  WriteUninstaller "$INSTDIR\uninstall.exe"
+  !insertmacro Shortcut "$SMPROGRAMS" "StartShortcut"
+
+  WriteRegStr HKCU "${UNINSTALL_KEY}" "DisplayName" "ContainerViewer"
+  WriteRegStr HKCU "${UNINSTALL_KEY}" "DisplayVersion" "${VERSION}"
+  WriteRegStr HKCU "${UNINSTALL_KEY}" "Publisher" "ContainerViewer contributors"
+  WriteRegStr HKCU "${UNINSTALL_KEY}" "InstallLocation" "$INSTDIR"
+  WriteRegStr HKCU "${UNINSTALL_KEY}" "DisplayIcon" "$INSTDIR\${APP}"
+  WriteRegStr HKCU "${UNINSTALL_KEY}" "UninstallString" '"$INSTDIR\uninstall.exe"'
+  WriteRegStr HKCU "${UNINSTALL_KEY}" "QuietUninstallString" '"$INSTDIR\uninstall.exe" /S'
+  WriteRegDWORD HKCU "${UNINSTALL_KEY}" "NoModify" 1
+  WriteRegDWORD HKCU "${UNINSTALL_KEY}" "NoRepair" 1
+  SectionGetSize ${Core} $0
+  WriteRegDWORD HKCU "${UNINSTALL_KEY}" "EstimatedSize" $0
+SectionEnd
+
+Section /o "$(Desktop)"
+  !insertmacro Shortcut "$DESKTOP" "DesktopShortcut"
+SectionEnd
+
+Section "Uninstall"
+  SetRegView 64
+  SetShellVarContext current
+  SetOutPath "$TEMP"
+  ReadRegStr $0 HKCU "${UNINSTALL_KEY}" "InstallLocation"
+  ${If} $0 != "$INSTDIR"
+    MessageBox MB_OK|MB_ICONSTOP "$(WrongFolder)" /SD IDOK
+    Abort
+  ${EndIf}
+  ClearErrors
+  Delete "$INSTDIR\${APP}"
+  ${If} ${Errors}
+    MessageBox MB_OK|MB_ICONSTOP "$(InUse)" /SD IDOK
+    Abort
+  ${EndIf}
+  ReadRegDWORD $0 HKCU "${UNINSTALL_KEY}" "DesktopShortcut"
+  ${If} $0 == 1
+    Delete "$DESKTOP\ContainerViewer.lnk"
+  ${EndIf}
+  ReadRegDWORD $0 HKCU "${UNINSTALL_KEY}" "StartShortcut"
+  ${If} $0 == 1
+    Delete "$SMPROGRAMS\ContainerViewer.lnk"
+  ${EndIf}
+  Delete "$INSTDIR\README.md"
+  Delete "$INSTDIR\Inter-OFL.txt"
+  Delete "$INSTDIR\JetBrainsMono-OFL.txt"
+  Delete "$INSTDIR\Lucide-LICENSE.txt"
+  Delete "$INSTDIR\winit-LICENSE.txt"
+  Delete "$INSTDIR\winit-CHANGES.md"
+  Delete "$INSTDIR\uninstall.exe"
+  RMDir "$INSTDIR"
+  DeleteRegKey HKCU "${UNINSTALL_KEY}"
+SectionEnd

@@ -39,7 +39,7 @@ pub fn list(ui: &AppWindow) {
                             label: label.into(),
                             name: name.into(),
                             kind: match endpoint.split_once("://").map(|s| s.0) {
-                                Some("unix") => "(local)",
+                                _ if docker::local_endpoint(&endpoint) => "(local)",
                                 Some("ssh" | "tcp") => "(remote)",
                                 _ => "",
                             }

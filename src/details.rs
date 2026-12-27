@@ -6,7 +6,6 @@ use serde_json::Value;
 use slint::{ComponentHandle, Model, ModelRc, VecModel};
 use std::{
     fmt::Write,
-    process::Stdio,
     rc::Rc,
     sync::atomic::{AtomicU64, Ordering},
     thread,
@@ -216,13 +215,18 @@ pub fn terminal(ui: &AppWindow, shell: &str) {
     let message = format!("{EXEC}\n\nOpening {shell} in a desktop terminal…");
     let shell = shell.to_owned();
     load(ui, move |_, key, _| {
-        launch_terminal(key, &shell)?;
+        let args = terminal_args(key, &shell)?;
+        let status = crate::desktop::provider().run_docker_in_terminal(&args)?;
+        ensure!(
+            status.success(),
+            "Terminal exited with {status}. Verify that the container is running and {shell} is installed."
+        );
         Ok(Content::Text(EXEC.into()))
     });
     view.set_body(message.into());
 }
 
-fn launch_terminal(id: &str, shell: &str) -> Result<()> {
+fn terminal_args<'a>(id: &'a str, shell: &'a str) -> Result<[&'a str; 5]> {
     ensure!(
         !id.is_empty() && id.chars().all(|c| c.is_ascii_hexdigit()),
         "Invalid container ID."
@@ -234,35 +238,7 @@ fn launch_terminal(id: &str, shell: &str) -> Result<()> {
         ),
         "Choose a supported shell."
     );
-    for (terminal, flag) in [
-        ("xdg-terminal-exec", "--"),
-        ("ptyxis", "--"),
-        ("gnome-terminal", "--"),
-        ("x-terminal-emulator", "-e"),
-        ("konsole", "-e"),
-        ("xterm", "-e"),
-    ] {
-        // A terminal emulator creates the TTY. Pass each argument separately,
-        // without invoking a shell on the host or interpolating a command string.
-        let status = docker::terminal_command(terminal, flag)?
-            .args(["exec", "-it", "--", id, shell])
-            .stdin(Stdio::null())
-            .stdout(Stdio::null())
-            .stderr(Stdio::null())
-            .status();
-        match status {
-            Err(err) if err.kind() == std::io::ErrorKind::NotFound => continue,
-            Err(err) => return Err(err).with_context(|| format!("Cannot launch {terminal}")),
-            Ok(result) => {
-                ensure!(
-                    result.success(),
-                    "Terminal exited with {result}. Verify that the container is running and {shell} is installed."
-                );
-                return Ok(());
-            }
-        }
-    }
-    bail!("No supported desktop terminal was found. Install a terminal emulator to open a shell.")
+    Ok(["exec", "-it", "--", id, shell])
 }
 
 fn render(page: i32, key: &str, tab: &str) -> Result<String> {
@@ -655,6 +631,16 @@ fn related(items: &[docker::Container], key: &str, volume: bool) -> String {
 mod tests {
     use super::*;
     use serde_json::json;
+
+    #[test]
+    fn terminal_passes_a_validated_id_and_shell_as_separate_arguments() {
+        assert_eq!(
+            terminal_args("abc123", "/bin/bash").unwrap(),
+            ["exec", "-it", "--", "abc123", "/bin/bash"]
+        );
+        assert!(terminal_args("--help", "sh").is_err());
+        assert!(terminal_args("abc123", "sh -c echo").is_err());
+    }
 
     #[test]
     fn inspection_uses_launch_arguments_and_hides_environment_values() {

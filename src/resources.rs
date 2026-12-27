@@ -533,7 +533,7 @@ impl Data {
                 let port = c.published_tcp();
                 let (port_text, labels) = port_labels(
                     &c.ports,
-                    running && self.engine.endpoint.starts_with("unix:///"),
+                    running && crate::docker::local_endpoint(&self.engine.endpoint),
                 );
                 let cpu = stats.map_or(0., |s| s.cpu);
                 let ram = stats.map_or(0, |s| s.memory);
