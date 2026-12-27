@@ -48,11 +48,11 @@ for size in 16 32 128 256 512; do
 done
 iconutil -c icns "$icons" -o "$resources/ContainerViewer.icns"
 
-install -m 644 README.md LICENSE ui/fonts/*-OFL.txt "$resources/"
+install -m 644 README.md README.ru.md LICENSE ui/fonts/*-OFL.txt "$resources/"
 install -m 644 ui/icons/LICENSE "$resources/Lucide-LICENSE"
 install -m 644 vendor/winit/LICENSE "$resources/winit-LICENSE"
 install -m 644 vendor/winit/CHANGES.md "$resources/winit-CHANGES.md"
-install -m 644 docs/guide.md "$resources/docs/"
+install -m 644 docs/{guide,builds}{,.ru}.md "$resources/docs/"
 install -m 644 docs/screenshots/{containers,images,logs,volumes,builds,disk-usage}.png "$resources/docs/screenshots/"
 
 # Replace the linker signatures after lipo and seal all bundle resources.

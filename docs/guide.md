@@ -1,186 +1,141 @@
-# Руководство по ContainerViewer
+# ContainerViewer user guide
 
-[Windows 10 и 11 x64](#windows-10-и-11-x64) · [Запуск под Linux](#запуск-под-linux) · [macOS](#macos) · [Подключение к Docker](#подключение-к-docker) · [Разделы](#разделы) · [Работа с контейнерами](#работа-с-контейнерами) · [Настройка окна](#настройка-окна) · [Метрики и обновления](#метрики-и-обновления) · [Просмотр сборки](#просмотр-сборки) · [Пакет для Ubuntu и Debian](#пакет-для-ubuntu-и-debian)
+[Русский](guide.ru.md) · [README](../README.md) · [Downloads](https://github.com/reclan/ContainerViewer/releases/tag/v0.1.9)
 
-## Windows 10 и 11 x64
+ContainerViewer uses your Docker CLI. To check access to the engine, run `docker version` from the account you use for the app. Look for both **Client** and **Server**. For **Builds**, also check `docker buildx history ls`.
 
-Запустите `container-viewer_<версия>_x64_setup.exe` и откройте **ContainerViewer** через меню «Пуск». Установка выполняется для текущего пользователя. Можно также запускать отдельный `container-viewer.exe`. Оба варианта используют настройки из `%APPDATA%\container-viewer\settings.json`.
+[Windows](#windows-10-and-11-x64) · [macOS](#macos) · [Linux](#linux) · [Contexts](#docker-contexts) · [Logs](#logs) · [Cleanup](#deleting-resources) · [Shortcuts](#shortcuts) · [Build from source](#building-from-source)
 
-- Если `docker.exe` есть в `PATH`, приложение открывает текущий контекст Windows. В PowerShell доступ можно проверить командой `docker version`.
-- Если Docker установлен в WSL2, нажмите **Ctrl+K** и выберите, например, **WSL: Ubuntu-24.04**. Это запускает Linux CLI через `wsl.exe` с контекстом `default` внутри выбранного дистрибутива. Проверка в PowerShell — `wsl.exe -d Ubuntu-24.04 --exec docker --context default version`. Для этого варианта Docker Desktop и WSLg не требуются. Изменение подключения действует до закрытия окна.
-- Для раздела **Builds** нужен Buildx с командой `history` в выбранной среде. Для **Exec** и **Files** поддерживаются оболочки и файловые пути Linux-контейнеров. Метрики контейнеров приходят от Docker. Показатели хоста скрыты, если движок находится в виртуальной машине или на другом компьютере.
-- При запуске образа с переменными Windows CLI читает временный файл в каталоге `%LOCALAPPDATA%\ContainerViewer-Environment` с доступом для текущего пользователя. Приложение удаляет его после команды и проверяет оставшиеся файлы при следующем запуске. Через WSL используется стандартный ввод Linux CLI.
+## Windows 10 and 11 x64
 
-Для экспорта журналов и архивов томов выберите диск, поддерживающий разграничение прав доступа, например NTFS. Если Windows не подтверждает ограничение доступа к файлу, приложение прерывает экспорт до записи данных.
+Run `container-viewer_0.1.9_x64_setup.exe` and open **ContainerViewer** from Start. The installer runs for the current user.
 
-Для сборки из исходников под Windows нужен Rust 1.100 или новее. См. [сборку под Windows и кросс-компиляцию](https://github.com/reclan/ContainerViewer/blob/main/packaging/windows/README.md).
+- For **Windows**, make sure `docker.exe` is on your `PATH`.
+- For **Docker in WSL2**, press **Ctrl+K** and select a distribution such as **WSL: Ubuntu-24.04**. The app runs the Linux CLI in its `default` context without requiring Docker Desktop or WSLg. To check connectivity in PowerShell, run `wsl.exe -d Ubuntu-24.04 --exec docker --context default version` with your distribution name.
+
+For log and volume exports, choose a drive with file permissions, such as NTFS. If Windows cannot verify private access, the app stops before writing data.
+
+When starting a container, the Windows CLI reads environment variables from a private temporary file in `%LOCALAPPDATA%\ContainerViewer-Environment`. The app deletes it after the command and checks for leftovers on startup. The WSL CLI reads the variables from standard input.
 
 ## macOS
 
-Для Mac с Apple Silicon и Intel используется один образ `container-viewer_<версия>_universal.dmg`. Нужна macOS 13 или новее. Откройте DMG, перенесите **ContainerViewer** в **Applications** и запустите его из Finder. В сборке используется подпись ad hoc без нотариального заверения Apple. macOS может заблокировать запуск загруженного из интернета приложения.
+Open `container-viewer_0.1.9_universal.dmg` and drag **ContainerViewer** to **Applications**. The same app runs on Apple Silicon and Intel with macOS 13 or later. The app is signed ad hoc. Apple has not notarized it, so macOS may block the first launch.
 
-Запустите свою виртуальную машину с Docker или выберите удалённый контекст по **⌘K**. Приложение использует установленный Docker CLI. При запуске из Finder оно дополнительно ищет `docker` в `~/.docker/bin`, `/opt/homebrew/bin`, `/usr/local/bin` и `/Applications/Docker.app/Contents/Resources/bin`. Если CLI установлен в другом каталоге, запустите исполняемый файл из настроенного терминала.
+Start your Docker VM or choose a remote context with **⌘K**. When launched from Finder, the app also looks for `docker` in `~/.docker/bin`, `/opt/homebrew/bin`, `/usr/local/bin` and `/Applications/Docker.app/Contents/Resources/bin`. For a custom CLI path, run `/Applications/ContainerViewer.app/Contents/MacOS/container-viewer` from a shell where `docker version` works.
+
+**Exec** opens a new Terminal window. If macOS asks for permission to control Terminal, you can review it under **System Settings → Privacy & Security → Automation**.
+
+## Linux
+
+On Ubuntu or Debian, open a terminal in the download directory. Pick the package that matches `dpkg --print-architecture`, including `arm64` on DGX Spark.
 
 ```sh
-docker version
-docker context show
-/Applications/ContainerViewer.app/Contents/MacOS/container-viewer
+sudo apt install "./container-viewer_0.1.9_$(dpkg --print-architecture).deb"
+container-viewer
 ```
 
-При первом использовании **Exec** macOS может запросить разрешение на управление Terminal. Проверить разрешение можно в **System Settings → Privacy & Security → Automation**. Вкладка открывает интерактивную оболочку контейнера в новом окне Terminal.
+Run the app as your regular user in a graphical session. For X2Go, use a terminal on the remote desktop. The Linux app inside WSL2 requires WSLg or another display server. To uninstall, run `sudo apt remove container-viewer`.
 
-Настройки хранятся в `~/Library/Application Support/container-viewer/settings.json`. Для проверки GPU добавьте `--probe-gpu` к команде запуска. Ручной выбор через `SLINT_BACKEND` работает так же, как в Linux.
+## Docker contexts
 
-## Запуск под Linux
+Press **Ctrl+K** (**⌘K** on Mac) or click the context in the status bar. Choose a connection and press **Enter**. **F5** reloads the list. A failed connection leaves the previous one active.
 
-Нужны Docker CLI, доступ к движку и графическая сессия Linux. Для работы с историей сборок нужен плагин Buildx с командой `history`. Проверить окружение можно командами `docker version`, `docker context show` и `docker buildx history ls`.
+The app reads the CLI settings, including `DOCKER_CONTEXT` and `DOCKER_HOST`, at startup. Select **DOCKER_HOST (env)** to return to a direct address. Switching affects only this window. Running `docker context use` elsewhere leaves the window on its current context. **Close the app before changing the endpoint of an existing context.**
 
-Готовый исполняемый файл после сборки можно запускать напрямую. Иконки и шрифты встроены в него.
+## Containers and images
+
+In **Images**, use **Pull image** to download an image. Click **Run image** on its row to start a container. You can also use **+** in **Containers**. Enter one `KEY=value` per line. You can override the command, attach named volumes and publish ports on the Docker host’s `127.0.0.1`.
+
+Click a container to open its details. Drag the divider to resize the pane or double-click it to expand. Right-click a row for actions. **Start**, **Stop** and **Restart** apply to checked containers, or to the open container if none are checked.
+
+- **Inspect** hides environment values. Click the eye to show or hide one. **The full JSON includes all values.** Check JSON, logs and files for secrets before sharing.
+- **Exec** runs `docker exec -it`. Choose a shell installed in the image. Use a named context if `DOCKER_HOST` contains credentials or a query string.
+- **Files** previews text files up to 1 MiB in running Linux containers with `/bin/sh`, `stat` and `head`.
+- **Stats** shows container metrics. Network and disk rates need two samples. Totals above the table come from `docker stats`. Host metrics are unavailable on macOS or when the app cannot verify a local engine.
+
+## Logs
+
+Open **Logs** for a time-ordered view across containers. Press **/** or click **Log filters** to select containers, time range, stream and line limit. Increase the limit for busy containers. For one container, open **Containers → Logs** and click the funnel. You can pause updates and export filtered lines to a new private file.
+
+Search works the same way in individual container logs, combined logs and build logs.
+
+- **Ctrl+F** searches loaded lines after filtering. Search ignores case by default and stops at 50,000 matches. Use `.*` for regular expressions.
+- **Enter** and **Shift+Enter** in the search box move forward and back. **F3** and **Shift+F3** also work. **Esc** closes search.
+- Use **Display options** to wrap lines or show container timestamps. **Copy** puts all filtered lines on the clipboard. **Clear terminal** hides history in this view only. **Restore history** brings it back.
+
+## Volumes
+
+Select a volume to inspect its mounts, clone it or export a tar archive. **Stop writes first**, especially for databases. Docker may pull `docker.io/library/alpine:3.22`. A temporary container mounts the source read-only with networking and logging disabled. A failed clone can leave an incomplete destination volume.
+
+## Builds
+
+Select a running build to open **Logs** or a finished one to open **Info**. Use **Stages** for step output or **Plain text** for the Buildx log. Search temporarily expands collapsed steps. **Source** shows the saved Dockerfile when available. **History** compares up to 30 related runs.
+
+**Build image** sends the selected directory to the active builder, subject to `.dockerignore`, and loads the result into Docker. Check the Dockerfile and the files you send, especially with a remote builder. See [Builds](builds.md) for data sources and [limits](builds.md#limits).
+
+## Deleting resources
+
+Check the context first. Select rows, click **Delete selected** and review the list before confirming. The header checkbox respects the current filter. Docker processes deletions one at a time. If a batch stops, refresh and check what remains.
+
+| Section | What to check |
+| --- | --- |
+| Containers | Stop containers first. A Compose group includes matching rows even when collapsed. |
+| Images | A filled dot means at least one container uses the image, even if stopped. Removing a tag can leave the image on disk. |
+| Volumes | A filled dot indicates a mount, including on a stopped container. Yellow means usage is unknown. **Deleting a volume destroys its data.** |
+| Builds | Only finished records with unambiguous IDs can be removed. Collapsing a group clears its selection. Images remain. |
+
+In **Images** and **Volumes**, **Delete unused** skips resources still in use. Volumes with unknown usage or missing creation times are also skipped.
+
+In **Disk Usage**, choose which categories to clean up. You can remove stopped containers, unused images, build cache and unused volumes. You can limit image cleanup to those Docker marks as `dangling`. **Volume cleanup includes unused named volumes.** Docker checks usage when the command runs. Other clients can change the result. Stopped containers are removed last, so their volumes and images may remain. Shared layers can make the space recovered differ from the estimate.
+
+## Shortcuts
+
+On a Mac, use **⌘** in place of **Ctrl**. **⌘W** closes the window.
+
+| Keys | Action |
+| --- | --- |
+| Ctrl+K | Choose a Docker context |
+| Ctrl+Enter | Expand or restore the details pane |
+| Esc | Close search, a dialog or the details pane |
+| Ctrl+F or `/` | Find text or focus the resource filter. Use `/` to open filters in the combined log. |
+| Ctrl+T | Switch themes |
+| F5 or Ctrl+R | Refresh |
+| Ctrl with +, = or − | Adjust zoom by 10 percentage points |
+| Ctrl+scroll or Ctrl+0 | Adjust zoom by 5 points or reset to 100% |
+
+## Settings and rendering
+
+Click the percentage at the bottom right to set zoom from 75% to 150%. Change the refresh interval in **Settings**. Automatic refreshes of **Volumes** and **Disk Usage** run at most once every 30 seconds.
+
+| Platform | Settings file |
+| --- | --- |
+| Windows | `%APPDATA%\container-viewer\settings.json` |
+| macOS | `~/Library/Application Support/container-viewer/settings.json` |
+| Linux | `$XDG_CONFIG_HOME/container-viewer/settings.json` or `~/.config/container-viewer/settings.json` |
+
+The app uses FemtoVG when a separate OpenGL check finds hardware acceleration. It falls back to software if the check fails or takes longer than three seconds. On Linux, use one of these commands to check the renderer or force a backend for one launch.
 
 ```sh
+container-viewer --probe-gpu
+SLINT_BACKEND=winit-software container-viewer
+SLINT_BACKEND=winit-femtovg container-viewer
+```
+
+## Building from source
+
+See the [Windows](https://github.com/reclan/ContainerViewer/blob/v0.1.9/packaging/windows/README.md) and [macOS](https://github.com/reclan/ContainerViewer/blob/v0.1.9/packaging/macos/README.md) instructions. On Linux, use Rust 1.95 or later and a system linker. Run these commands in the repository root.
+
+```sh
+cargo test --locked
+cargo build --release --locked
 ./target/release/container-viewer
 ```
 
-Для сборки из исходников нужны Rust 1.95 или новее и системный линковщик. При установке через rustup для доступа к Cargo может потребоваться `. "$HOME/.cargo/env"`.
-
-```sh
-cargo build --release --locked
-cargo test --locked
-```
-
-Для тестов команд Docker в `tests/cli.rs` используется изолированная подмена CLI. Тесты не требуют доступа к движку. Стиль и предупреждения проверяются командами `cargo fmt --check` и `cargo clippy --locked --all-targets -- -D warnings`.
-
-Для разработки подойдёт `cargo run --locked`.
-
-В сеансе X2Go откройте терминал на удалённом рабочем столе и выполните `container-viewer` без `sudo`. На старых серверах X11 с XInput 1.x клиент автоматически использует стандартные события клавиатуры и мыши. Дополнительные параметры клиента X2Go не нужны.
-
-### Выбор рендерера
-
-При запуске клиент создаёт контекст OpenGL в текущей графической сессии и определяет тип ускорения по имени рендерера. С аппаратным ускорением используется FemtoVG. Если OpenGL недоступен, отвечает дольше трёх секунд или работает через программный драйвер вроде llvmpipe, клиент выбирает программный рендерер Slint. Проверка выполняется в отдельном процессе без обращений к Docker.
-
-Команда `./target/release/container-viewer --probe-gpu` выводит имя OpenGL-рендерера. Код выхода 0 означает, что клиент выбрал бы аппаратный рендеринг.
-
-Для ручного выбора задайте `SLINT_BACKEND` при запуске. В этом случае приложение пропускает проверку.
-
-```sh
-SLINT_BACKEND=winit-software ./target/release/container-viewer
-SLINT_BACKEND=winit-femtovg ./target/release/container-viewer
-```
-
-## Подключение к Docker
-
-При каждом запуске клиент выбирает движок по настройкам Docker CLI с учётом `DOCKER_CONTEXT` и `DOCKER_HOST`. Чтобы сменить движок, нажмите **Ctrl+K** или щёлкните по контексту рядом с **Connected** внизу окна. Если подключиться не удастся, прежний контекст останется активным. Во время операций, изменяющих ресурсы, переключение заблокировано.
-
-Выбор действует только в этом окне. Если при запуске был задан адрес `DOCKER_HOST`, вернуться к нему можно через пункт **DOCKER_HOST (env)**. В списке работают стрелки, Enter, Esc и F5 для обновления. Клиент не меняет контекст по умолчанию для CLI, а команда `docker context use` в терминале не переключает открытое окно. Перед изменением адреса движка у выбранного контекста закройте приложение. Клиент не отслеживает замену адреса под тем же именем.
-
-## Разделы
-
-- **Containers** показывает контейнеры и группы Compose. Доступны запуск, остановка, пауза, возобновление, перезапуск и удаление остановленных контейнеров. Можно выделить несколько строк. Если групповое удаление прервалось, клиент показывает число удалённых объектов и запрашивает новый выбор для повтора. Группа объединяет текущие результаты фильтра. Действие с группой относится к контейнерам в ней, включая свёрнутые строки. При подключении через Unix-сокет опубликованный TCP-порт можно открыть в браузере.
-- **Images** показывает локальные образы, теги, слои и связанные контейнеры. Можно скачать образ, присвоить тег, запустить контейнер и удалить образ. Форма запуска поддерживает команду, переменные окружения, именованные тома и публикацию портов на 127.0.0.1. Команда разбирается на аргументы без оболочки хоста.
-- **Logs** показывает общий журнал контейнеров в порядке времени. Кнопка **Log filters** или клавиша `/` открывает выбор контейнеров, периода, потока stdout или stderr, лимита строк и текстового фильтра. Там же доступны пауза и экспорт в новый файл с доступом для текущего пользователя (на Linux — `0600`). Клиент периодически запрашивает последние строки каждого контейнера. Для интенсивного потока увеличьте лимит строк.
-- **Volumes** показывает драйвер, размер, число подключений и связанные контейнеры. Можно создать том, клонировать его, экспортировать в новый tar-файл и удалить неиспользуемый том. Если движок не сообщает размер тома, в таблице стоит прочерк. Для копирования Docker запускает временный контейнер без сети и журналирования, с исходным томом в режиме чтения. Если локального образа нет, Docker может скачать `docker.io/library/alpine:3.22`. Остановите запись в том перед копированием, особенно для баз данных. После неудачного клонирования проверьте новый том.
-- **Builds** показывает активные и завершённые сборки Buildx в выбранном контексте. Список можно фильтровать по статусу, платформе и сборщику. Столбец Steps показывает число завершённых шагов из уже известных. По мере поступления событий общее число шагов может увеличиваться. Приложение задаёт `BUILDX_BUILDER` по имени контекста, для прямого `DOCKER_HOST` используется `default`. Можно удалить записи истории и собрать образ из папки с Dockerfile. Выбранный каталог передаётся активному сборщику с учётом .dockerignore. Используйте доверенный Dockerfile. Результат сборки загружается в Docker.
-- **Disk Usage** показывает размеры и оценку освобождаемого пространства по данным Docker. Строки открывают список объектов. Можно отдельно очистить остановленные контейнеры, неиспользуемые образы или только dangling-образы, кэш сборки, неиспользуемые тома. Удаление требует подтверждения. Docker выбирает объекты по состоянию на момент выполнения команды. На время очистки клиент блокирует другие изменения в этом окне. Изменения из других окон и терминалов могут повлиять на результат. Очистка томов включает именованные тома и может уничтожить данные. При совместном выборе остановленные контейнеры удаляются последними, поэтому их образы и тома могут остаться. Объём освобождённого места может отличаться от оценки из-за общих слоёв.
-
-## Работа с контейнерами
-
-При запуске открывается **Containers**. Если есть работающие контейнеры, в нижней панели сразу виден журнал первого из них. Щёлкните по строке другого контейнера, чтобы открыть его **Logs**. Кнопка с воронкой рядом с именем контейнера открывает фильтры и экспорт.
-
-### Поиск в журналах
-
-В **Containers → Logs**, **Builds → Logs** и общем разделе **Logs** справа над журналом есть панель с четырьмя кнопками.
-
-- **Поиск** открывается по щелчку на лупе или **Ctrl+F**. Он ищет в тексте уже загруженных сообщений с учётом фильтров, сохраняя соседние строки на экране. Жёлтым выделены совпадения, оранжевым — текущее. **Enter** и **Shift+Enter** в поле поиска или **F3** и **Shift+F3** перемещают по совпадениям, **Esc** закрывает поиск. Кнопка `.*` включает регулярные выражения. По умолчанию регистр не учитывается. Для очень частых совпадений поиск ограничен первыми 50 000 вхождений.
-- **Настройки отображения** переключают перенос длинных строк. В журналах контейнеров можно также включить время сообщений.
-- **Копирование** отправляет в буфер все показанные строки. Для контейнеров набор строк можно ограничить через **Filter lines** на панели фильтров.
-- **Очистка** скрывает историю в текущем окне. Логи Docker сохраняются. Новые сообщения контейнеров появляются при следующем обновлении. Нажмите **Restore history**, чтобы снова загрузить историю.
-
-В **Builds → Logs** режим **Stages** группирует вывод по шагам. Щёлкните по шагу для раскрытия. Поиск по Ctrl+F временно раскрывает все шаги, включая свёрнутые, и находит текст команд, сообщения, ошибки и отметки CACHED. Копирование охватывает весь загруженный вывод. **Plain text** показывает текст Buildx с исходными номерами шагов. Если структурированные события недоступны, приложение переключается на этот режим автоматически. После очистки вывод скрыт до **Restore history** или повторного открытия вкладки. Для больших журналов действуют [ограничения](https://github.com/reclan/ContainerViewer/blob/main/docs/builds.md#logs-и-расчёт-времени).
-
-### Переменные и файлы
-
-Во вкладке **Inspect** видны идентификатор, образ, сети и IP-адреса, команда и переменные окружения. В разделе **Environment** каждая переменная занимает отдельную строку. Поле значения изначально пустое. Нажмите на глазок справа, чтобы увидеть значение, и ещё раз, чтобы скрыть его. При смене вкладки или контейнера значения снова скрываются. Кнопка со значком кода открывает полный JSON со всеми значениями переменных.
-
-**Files** показывает пути, права доступа и размеры файлов. В **Overview** и **Mounts** можно посмотреть сведения о контейнере и его подключённых томах.
-
-Вкладка Exec открывает терминал системы для `docker exec -it`. Если адрес `DOCKER_HOST` содержит учётные данные или параметры запроса, для Exec выберите именованный контекст. Выбранная оболочка должна существовать в образе. Для просмотра файлов в работающем Linux-контейнере нужны `/bin/sh`, `stat` и `head`. Доступен просмотр обычных текстовых файлов до 1 МиБ без редактирования. В Inspect, логах и файлах могут быть секреты. Учитывайте это при копировании и экспорте.
-
-### Действия с ресурсами
-
-Чтобы запустить новый контейнер, нажмите **+** на верхней панели. Правый щелчок по строке открывает меню действий. Кнопки Start, Stop и Restart применяются к отмеченным контейнерам, а при отсутствии отметок — к контейнеру в нижней панели.
-
-В **Containers**, **Images**, **Volumes** и **Builds** флажки слева выделяют строки. Флажок в заголовке выбирает результаты текущего фильтра, включая контейнеры в свёрнутых группах. Горизонтальная черта означает частичное выделение. Чтобы проверить список перед удалением, нажмите **Delete selected**. В **Containers** сначала остановите выбранные контейнеры. Дочерние строки Compose показаны с отступом, наполовину заполненный кружок означает смешанное состояние группы.
-
-В **Images** заполненный кружок означает, что образ связан хотя бы с одним контейнером, включая остановленные. Наведите на кружок, чтобы увидеть число контейнеров. Полоса над таблицей показывает размер используемых образов относительно всех образов. Каждый ID учитывается один раз. Общие слои разных образов могут входить в сумму несколько раз. При смешанном выборе **Delete unused** пропускает занятые образы. Перед удалением клиент повторно проверяет ID и использование образов, а в очереди из нескольких строк сверяет каждый тег перед его удалением. Команды Docker выполняются последовательно. Изменения из другого клиента между проверкой и удалением могут повлиять на результат. Удаление отдельного тега через корзину в строке может оставить сам образ на диске.
-
-В **Volumes** заполненный кружок означает, что том подключён к контейнеру, в том числе остановленному. Пустой кружок отмечает свободный том. Если Docker не смог определить использование, индикатор становится жёлтым, а удаление недоступно. Наведите указатель на индикатор, чтобы увидеть сведения о подключениях. Полоса над таблицей показывает долю занятых томов по количеству. При смешанном выборе **Delete unused** пропускает занятые тома и тома без сведений об использовании или дате создания. Проверьте имена перед подтверждением, так как удаление тома уничтожает его данные. Приложение повторно проверяет все выбранные для удаления тома и сверяет метаданные перед каждой командой. Docker удаляет тома по имени по одному, поэтому изменения из другого клиента могут повлиять на результат.
-
-В **Builds** активные записи и история собраны в две сворачиваемые группы. При сворачивании группы скрытые строки снимаются с выделения. Флажок в заголовке выбирает только завершённые сборки из отфильтрованного списка, включая завершившиеся с ошибкой. Пока сборка выполняется или её ID неоднозначен, удаление недоступно. Перед подтверждением проверьте имена и полные идентификаторы. Приложение повторно сверяет выбор с историей Buildx и удаляет записи по одной. Собранные образы сохраняются.
-
-В Images и Volumes для отбора ресурсов по состоянию нажмите **Filter**. В **Containers** каждый опубликованный TCP-порт работающего локального контейнера открывается в браузере по своему адресу. В подсказке перечислены все привязки портов.
-
-## Настройка окна
-
-Масштаб всего интерфейса меняется от **75% до 150%**. Нажмите на процент в правом нижнем углу, чтобы выбрать готовое значение или воспользоваться кнопками **−**, **+** и **Reset**. При 100% действует системный масштаб монитора. Размер окна сохраняется, а новый масштаб запоминается в настройках приложения.
-
-Если при увеличении места недостаточно, боковая панель сворачивается до значков, а таблицы можно прокручивать по горизонтали. В компактном режиме **Disk Usage** кнопка **Show allocation** открывает диаграмму.
-
-Потяните верхнюю границу нижней панели, чтобы изменить её высоту. Двойной щелчок по границе разворачивает панель, кнопка справа возвращает прежний размер.
-
-В Linux и Windows кнопки управления окном расположены справа вверху. В macOS системные кнопки закрытия, сворачивания и перехода на полный экран расположены слева. За заголовок можно перетащить окно, а двойным щелчком по нему — развернуть или восстановить.
-
-### Горячие клавиши
-
-В macOS используйте **⌘** вместо **Ctrl** во всех сочетаниях ниже. **⌘W** закрывает окно.
-
-| Сочетание | Действие |
-| --- | --- |
-| Ctrl+Enter | Развернуть панель на всю высоту или вернуть её размер |
-| Esc | Закрыть панель или отменить диалог |
-| Ctrl+K | Выбрать контекст Docker |
-| Ctrl+F | Найти текст в открытом журнале или перейти к поиску по ресурсам |
-| `/` | Перейти к фильтру списка ресурсов или общего журнала |
-| F3 или Shift+F3 | Следующее или предыдущее совпадение в журнале |
-| Ctrl++ или Ctrl+= | Увеличить масштаб на 10 процентных пунктов |
-| Ctrl+− | Уменьшить масштаб на 10 процентных пунктов |
-| Ctrl+колесо мыши | Изменить масштаб с шагом в 5 процентных пунктов |
-| Ctrl+0 | Вернуть масштаб 100% |
-| Ctrl+T | Переключить светлую и тёмную темы |
-| F5 или Ctrl+R | Обновить раздел |
-
-## Метрики и обновления
-
-Над таблицей **Containers** показаны суммарная загрузка процессора, расход памяти и накопленный сетевой трафик контейнеров по данным `docker stats`. В боковой панели **Host CPU** и **Memory** показывают нагрузку локального компьютера по данным `/proc` в Linux или системных счётчиков в Windows. В macOS эти два показателя остаются пустыми, поскольку нагрузка Mac и виртуальной машины Docker различается. Статистика контейнеров доступна через `docker stats`. Если подтвердить локальность движка или получить данные не удалось, вместо значения появится прочерк.
-
-Во вкладке **Stats** видны показатели выбранного контейнера и время с последнего запуска. Нажмите значок графика, чтобы открыть подробные графики процессора, памяти, числа процессов, сети и диска. Скорости сети и диска появляются после двух замеров.
-
-Интервал обновления можно изменить в Settings. Тома и занятое место автоматически пересчитываются не чаще раза в 30 секунд. Под Linux настройки хранятся в `$XDG_CONFIG_HOME/container-viewer/settings.json` или `~/.config/container-viewer/settings.json`.
-
-## Просмотр сборки
-
-Щёлкните запись в Builds. Для выполняющейся сборки сразу откроется Logs, для завершённой — Info. Инспектор можно растянуть за разделитель или развернуть по Ctrl+Enter.
-
-- **Info** показывает исходный репозиторий, ревизию, время, кэш, зависимости, конфигурацию и результаты. Нажатие на участок Build или Export ведёт к самому долгому измеренному шагу этого участка. Значения аргументов раскрываются по одному.
-- **Source** показывает сохранённый Dockerfile. Для неудачной сборки **Error** показывает сообщение и доступный фрагмент кода с подсветкой строки. Если сборщик сохранил несколько платформ, выберите нужную в заголовке.
-- **Logs** поддерживает поиск и переходы между совпадениями в обоих режимах.
-- **History** сравнивает до 30 связанных запусков. Синие столбцы показывают время, пунктир проходит через медиану, зелёные полосы показывают долю кэша. Щёлкните по столбцу или строке для выбора запуска.
-- **Inspect** показывает JSON Buildx. Исходники, журналы и JSON могут содержать секреты. Перед отправкой копии проверьте её содержимое.
-
-## Пакет для Ubuntu и Debian
-
-Для NVIDIA DGX Spark используйте пакет с суффиксом `_arm64.deb`. В каталоге с загруженным файлом выполните
-
-```sh
-sudo apt install ./container-viewer_0.1.8_arm64.deb
-```
-
-Откройте **ContainerViewer** в меню приложений в графической сессии Spark или выполните `container-viewer` от своего пользователя. Пакет содержит клиент, значок, ярлык и документацию. Rust на целевом компьютере не требуется. Клиент использует установленный Docker CLI и доступные пользователю контексты. Проверить подключение можно командой `docker version`. Для удаления выполните `sudo apt remove container-viewer`.
-
-Для сборки под текущую архитектуру используйте `./packaging/build-deb.sh`. Нужны Cargo, binutils и dpkg-deb. Для сборки ARM64 с компьютера x86-64 дополнительно установите `gcc-aarch64-linux-gnu` и `libc6-dev-arm64-cross`, затем выполните
+To create a DEB in `target/`, install binutils and dpkg and run `./packaging/build-deb.sh`. For ARM64 cross-compilation, install `gcc-aarch64-linux-gnu` and `libc6-dev-arm64-cross`, then run these commands.
 
 ```sh
 rustup target add aarch64-unknown-linux-gnu
 ./packaging/build-deb.sh arm64
 ```
 
-Сценарий сохраняет пакет в `target/`. Для совместимости с Ubuntu 24.04 используйте библиотеки целевой архитектуры из Ubuntu 24.04 или более ранней версии. Минимальную версию glibc сценарий определяет по собранному исполняемому файлу.
+For Ubuntu 24.04 compatibility, use target libraries from that release or earlier. The script reads the minimum glibc version from the binary.
