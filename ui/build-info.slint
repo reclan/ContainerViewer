@@ -106,13 +106,12 @@ component Link inherits Action {
 }
 
 component Platform inherits Rectangle {
-    in property <bool> terminal;
     width: BuildInfo.platforms.length > 1 ? 136px : min(142px, title.preferred-width);
     height: 26px;
     title := SmallLabel {
         visible: BuildInfo.platforms.length <= 1;
         text: BuildInfo.platform == "" ? "—" : BuildInfo.platform;
-        font-family: Theme.mono; color: root.terminal ? #b5c3d6 : Theme.muted;
+        font-family: Theme.mono; color: Theme.muted;
         Tooltip { text: @markdown("Platform · \{parent.text}"); }
     }
     if BuildInfo.platforms.length > 1: BuildPicker {
@@ -400,20 +399,22 @@ component SourceLine inherits Rectangle {
     private property <length> gutter: BuildInfo.snippet ? 0px : BuildInfo.lines.length >= 1000 ? 56px : 40px;
     x: 0px; width: BuildInfo.wrap ? available : max(available, code.x + code.preferred-width + 12px);
     height: max(19px, code.preferred-height + 3px);
-    background: error ? #502832 : transparent;
+    background: error ? Theme.console-error-bg : transparent;
     if !BuildInfo.snippet: Rectangle {
         x: 0px; width: root.gutter;
         SmallLabel {
             x: 0px; y: 1px; width: parent.width - 9px; height: code.preferred-height;
-            text: "\{root.index + 1}"; color: root.error ? #ffb3b3 : #899ab0;
+            text: "\{root.index + 1}"; color: root.error ? Theme.red : Theme.console-muted;
             font-family: Theme.mono; horizontal-alignment: right; vertical-alignment: top;
         }
-        Rectangle { x: parent.width - 1px; width: 1px; background: #283243; }
+        Rectangle { x: parent.width - 1px; width: 1px; background: Theme.console-line; }
     }
     code := TextInput {
         x: root.gutter + 12px; y: 1px; width: root.width - self.x - 12px; height: self.preferred-height;
         read-only: true; single-line: false;
-        text: root.line.text; color: root.line.comment ? #91a4bb : #d9e2ed;
+        text: root.line.text; color: root.line.comment ? Theme.console-muted : Theme.console-text;
+        selection-background-color: Theme.console-selection;
+        selection-foreground-color: white;
         font-family: Theme.mono; font-size: 11.5px;
         wrap: BuildInfo.wrap ? char-wrap : no-wrap;
     }
@@ -421,14 +422,14 @@ component SourceLine inherits Rectangle {
     // whitespace. Only paint the instruction over it while nothing is selected.
     if root.line.keyword != "" && !code.has-selection: Text {
         x: code.x; y: code.y; width: code.width; height: code.height;
-        text: root.line.keyword; color: root.line.argument ? #ffcc68 : #7db7ff;
+        text: root.line.keyword; color: root.error ? Theme.red : root.line.argument ? Theme.amber : Theme.console-info;
         font-family: Theme.mono; font-size: 11.5px; font-weight: 600;
         wrap: code.wrap; accessible-role: none;
     }
 }
 
 component SourceFile inherits Rectangle {
-    background: Theme.dark ? #0d1015 : #12161e;
+    background: Theme.console;
     private property <int> revision: BuildInfo.revision;
     private property <bool> pending: BuildInfo.error-row >= 0;
     function reveal() {
@@ -450,20 +451,21 @@ component SourceFile inherits Rectangle {
             height: 34px;
             HorizontalLayout {
                 padding-left: 12px; padding-right: 8px; spacing: 7px; cross-axis-alignment: center;
-                Glyph { source: @image-url("icons/file.svg"); size: 15px; colorize: #b5c3d6; }
+                Glyph { source: @image-url("icons/file.svg"); size: 15px; colorize: Theme.muted; }
                 SmallLabel {
                     text: BuildInfo.snippet ? "Error excerpt" : BuildInfo.dockerfile == "" ? "Dockerfile" : BuildInfo.dockerfile;
-                    color: #d9e2ed; horizontal-stretch: 1;
+                    color: Theme.console-text; horizontal-stretch: 1;
                     Tooltip { text: @markdown("\{parent.text}"); }
                 }
-                Platform { terminal: true; }
+                Platform { }
                 if BuildInfo.error-row >= 0: Link {
                     label: BuildInfo.snippet ? "Error" : "Line \{BuildInfo.error-row + 1}";
-                    ink: #ffaaaa; background: self.hover ? #283849 : transparent;
+                    ink: Theme.red; background: self.hover ? Theme.hover : transparent;
                     clicked => { root.reveal(); }
                 }
                 ToolButton {
                     icon: @image-url("icons/wrap-text.svg"); active: BuildInfo.wrap;
+                    accessible-role: checkbox; accessible-checked: self.active;
                     tip: "Wrap lines"; clicked => { BuildInfo.wrap = !BuildInfo.wrap; }
                 }
                 ToolButton {
@@ -472,7 +474,7 @@ component SourceFile inherits Rectangle {
                     clicked => { View.action("copy-text", BuildInfo.source); }
                 }
             }
-            Rule { y: parent.height - 1px; background: #283243; }
+            Rule { y: parent.height - 1px; background: Theme.console-line; }
         }
         Rectangle { height: 4px; }
         list := ListView {

@@ -95,7 +95,6 @@ component LogButton inherits Rectangle {
     in property <string> hint: label;
     in property <image> icon;
     in property <bool> dropdown;
-    in property <bool> terminal;
     in property <bool> checked;
     in property <bool> enabled: true;
     private property <bool> hover: click.has-hover;
@@ -103,9 +102,9 @@ component LogButton inherits Rectangle {
 
     height: 23px;
     border-radius: 3px;
-    background: checked ? (terminal ? #25364d : Theme.tint)
+    background: checked ? Theme.tint
         : hover && enabled ? Theme.panel : transparent;
-    border-width: !terminal && (key.has-focus || (hover && enabled)) ? 1px : 0px;
+    border-width: key.has-focus || (hover && enabled) ? 1px : 0px;
     border-color: key.has-focus ? Theme.accent : Theme.strong;
     opacity: enabled ? 1 : 0.5;
     accessible-role: button;
@@ -114,7 +113,7 @@ component LogButton inherits Rectangle {
     accessible-enabled: enabled;
     accessible-action-default => { if root.enabled { root.clicked(); } }
     forward-focus: key;
-    private property <color> ink: terminal ? #daebff : checked ? Theme.accent : hover ? Theme.text : Theme.muted;
+    private property <color> ink: checked ? (Theme.dark ? #daebff : Theme.accent) : hover ? Theme.text : Theme.muted;
 
     HorizontalLayout {
         padding-left: root.label == "" ? 0px : 6px;
@@ -273,8 +272,8 @@ component SourceChoice inherits LogButton {
 }
 
 component ToolSurface inherits Rectangle {
-    background: #1a222d;
-    border-color: #303e50;
+    background: Theme.console-surface;
+    border-color: Theme.console-line;
     border-width: 1px;
     border-radius: 5px;
 }
@@ -283,18 +282,18 @@ component FindBar inherits ToolSurface {
     height: 30px;
     private property <bool> invalid: LogState.find-error != "";
     private property <int> serial: LogState.focus-find;
-    border-color: invalid ? #f87171 : input.has-focus ? #407ab8 : #303e50;
+    border-color: invalid ? Theme.red : input.has-focus ? Theme.console-info : Theme.console-line;
     init => { input.focus(); }
     changed serial => { input.focus(); input.select-all(); }
     HorizontalLayout {
         padding: 2px; padding-left: 9px; spacing: 2px;
         cross-axis-alignment: center;
-        Image { source: @image-url("icons/search.svg"); width: 15px; height: 15px; colorize: #8ba3bb; }
+        Image { source: @image-url("icons/search.svg"); width: 15px; height: 15px; colorize: Theme.console-muted; }
         Rectangle { width: 3px; }
         Rectangle {
             min-width: 40px; horizontal-stretch: 1; clip: true;
             if LogState.find-query == "": Text {
-                color: #92a4bb; text: "Find in logs"; font-size: 12px;
+                color: Theme.console-muted; text: "Find in logs"; font-size: 12px;
                 vertical-alignment: center;
             }
             FocusScope {
@@ -308,8 +307,9 @@ component FindBar inherits ToolSurface {
                     width: 100%; height: 100%;
                     single-line: true; vertical-alignment: center;
                     font-size: 12px; text <=> LogState.find-query;
-                    selection-background-color: #23568b;
-                    color: #e6edf5;
+                    selection-background-color: Theme.console-selection;
+                    selection-foreground-color: white;
+                    color: Theme.text;
                     accessible-label: "Find in logs";
                     edited => { LogState.scan(-1, 0); }
                 }
@@ -322,10 +322,11 @@ component FindBar inherits ToolSurface {
         }
         ToolButton {
             active: LogState.regex; size: 16px;
+            accessible-role: checkbox; accessible-checked: self.active;
             icon: @image-url("icons/regex.svg"); tip: "Use regular expression";
             clicked => { LogState.regex = !LogState.regex; LogState.scan(-1, 0); input.focus(); }
         }
-        Rectangle { width: 1px; height: 17px; background: #37465a; }
+        Rectangle { width: 1px; height: 17px; background: Theme.strong; }
         ToolButton {
             icon: @image-url("icons/chevron-left.svg"); tip: "Previous match · Shift+Enter";
             enabled: LogState.hits.length > 0;
@@ -337,7 +338,7 @@ component FindBar inherits ToolSurface {
                 : LogState.hits.length > 0 ? "\{LogState.hit + 1}/\{LogState.hits.length}" + (LogState.limited ? "+" : "")
                 : LogState.find-query == "" ? "0/0" : "No results";
             color: root.invalid || (LogState.find-query != "" && !LogState.scanning && LogState.hits.length == 0)
-                ? #ff9696 : #c0d1e3;
+                ? Theme.red : Theme.console-text;
             font-family: Theme.mono; font-size: 11px;
             vertical-alignment: center; horizontal-alignment: center;
             Tooltip { text: @markdown("\{root.invalid ? LogState.find-error : LogState.limited ? "First 50,000 matches" : "Match in filtered logs"}"); }
@@ -374,7 +375,8 @@ component LogRow inherits Rectangle {
     private property <StageRow> step: BuildState.stage-rows[entry.stage - 1];
     private property <length> bar: header && available >= 680px ? 155px : 0px;
     private property <length> right-space: header ? bar + 80px : staged && entry.stamp != "" ? 60px : 12px;
-    background: active ? #22252b : header ? step.failed ? #391f28 : #1a222d : transparent;
+    background: active ? (Theme.dark ? #22252b : #fff7dd)
+        : header ? (step.failed ? Theme.console-error-bg : Theme.console-surface) : transparent;
     in property <LogEntry> entry;
     in property <length> available;
     private property <length> stamp-width: !LogState.build && LogState.timestamps ? 94px : 0px;
@@ -387,24 +389,26 @@ component LogRow inherits Rectangle {
     if root.header: Rectangle {
         x: 5px; width: 22px; height: parent.height;
         if root.step.children: Image {
-            width: 14px; height: 14px; colorize: #9cadc2;
+            width: 14px; height: 14px; colorize: Theme.muted;
             source: root.step.expanded || LogState.find-query != "" ? @image-url("icons/chevron-down.svg") : @image-url("icons/chevron-right.svg");
         }
-        if !root.step.children: Rectangle { width: 5px; height: 5px; border-radius: 3px; background: root.step.failed ? #ff9292 : #7595b7; }
+        if !root.step.children: Rectangle { width: 5px; height: 5px; border-radius: 3px; background: root.step.failed ? Theme.red : Theme.console-muted; }
     }
     if (root.header && !root.span.raw) || (root.staged && root.entry.stamp != ""): Text {
         x: parent.width - root.right-space; width: root.right-space - root.bar - 10px; height: 23px; y: 0px;
         text: root.header ? root.step.time : root.entry.stamp;
         font-family: Theme.mono; font-size: 11px; horizontal-alignment: right; vertical-alignment: center;
-        color: !root.header ? #8d9aab : root.step.failed ? #ff9898 : root.step.cached ? #73afff : #bdccde;
+        color: !root.header ? Theme.console-muted : root.step.failed ? Theme.red
+            : root.step.cached ? Theme.console-info : Theme.console-text;
     }
     if root.bar > 0px: Rectangle {
         x: parent.width - root.bar; width: root.bar - 12px; height: 4px; y: 10px;
-        border-radius: 2px; background: #303a48;
+        border-radius: 2px; background: Theme.console-line;
         if root.step.start >= 0: Rectangle {
             x: min(parent.width - 2px, parent.width * root.step.start * BuildState.scale);
             width: root.step.running ? parent.width - self.x : min(parent.width - self.x, max(2px, parent.width * root.step.span * BuildState.scale));
-            border-radius: 2px; background: root.step.failed ? #ff7777 : root.step.span > 0.25 ? #b49aff : #569dff;
+            border-radius: 2px; background: root.step.failed ? Theme.red
+                : root.step.span > 0.25 ? (Theme.dark ? #b49aff : #7454c2) : Theme.console-info;
         }
     }
     if !LogState.build && LogState.timestamps: Text {
@@ -412,16 +416,16 @@ component LogRow inherits Rectangle {
         width: root.stamp-width;
         text: root.entry.stamp;
         Tooltip { text: @markdown("\{root.entry.timestamp}"); }
-        color: #6b7280;
+        color: Theme.console-muted;
         font-family: Theme.mono; font-size: 11.5px;
     }
     if !LogState.build: Text {
         x: 12px + root.stamp-width; y: 0px; width: 48px;
         text: root.level != "" ? root.level : root.entry.stream;
         Tooltip { text: @markdown("\{root.entry.stream}"); }
-        color: root.level == "ERROR" || root.level == "FATAL" || root.level == "PANIC" ? #f87171
-            : root.level == "WARN" ? #fbbf24 : root.level == "INFO" ? #60a5fa
-            : root.level != "" ? #9ca3af : root.entry.stream == "stderr" ? #f4bc74 : #92a4bb;
+        color: root.level == "ERROR" || root.level == "FATAL" || root.level == "PANIC" ? Theme.red
+            : root.level == "WARN" ? Theme.amber : root.level == "INFO" ? Theme.console-info
+            : root.level != "" ? Theme.muted : root.entry.stream == "stderr" ? Theme.amber : Theme.console-muted;
         font-family: Theme.mono; font-size: 11.5px;
     }
     if LogState.only-id == "": Text {
@@ -430,7 +434,7 @@ component LogRow inherits Rectangle {
         text: root.entry.source;
         Tooltip { text: @markdown("\{root.entry.source}"); }
         overflow: elide;
-        color: #34d399;
+        color: Theme.green;
         font-family: Theme.mono; font-size: 11.5px;
     }
     detail := TextInput {
@@ -441,8 +445,10 @@ component LogRow inherits Rectangle {
         read-only: true;
         text: root.span.raw ? root.entry.prefix + root.entry.message : root.entry.message;
         wrap: LogState.wrap ? word-wrap : no-wrap;
-        color: root.header ? #e7edf5 : root.staged && root.entry.stream == "error" ? #ff9898 :
-            root.staged && root.entry.stream == "warning" ? #efbb7b : #d8dee9;
+        color: root.header ? Theme.text : root.staged && root.entry.stream == "error" ? Theme.red :
+            root.staged && root.entry.stream == "warning" ? Theme.amber : Theme.console-text;
+        selection-background-color: Theme.console-selection;
+        selection-foreground-color: white;
         font-family: Theme.mono; font-size: 11.5px;
     }
     // Reuse Slint's UTF-8 selection layout so wrapped lines, tabs and fallback
@@ -468,8 +474,8 @@ component LogRow inherits Rectangle {
         accessible-role: none;
         // A transparent solid brush skips the whole selection on FemtoVG.
         color: @linear-gradient(90deg, transparent, transparent);
-        selection-background-color: self.current ? #ff9e33 : #ffe071;
-        selection-foreground-color: #111827;
+        selection-background-color: !self.current ? #ffe071 : Theme.dark ? #ff9e33 : Theme.amber;
+        selection-foreground-color: self.current && !Theme.dark ? white : #111827;
         init => { self.set-selection-offsets(self.hit.end, self.hit.start); }
         changed hit => { self.set-selection-offsets(self.hit.end, self.hit.start); }
         cursor-position-changed(pos) => {
@@ -504,7 +510,7 @@ export component Logs inherits Rectangle {
         : LogState.selection-count == 0 || (!root.has-lines && LogState.error != "") ? "Idle" : "Live";
     private property <string> count: root.feed.length + (root.feed.length == 1 ? " line" : " lines");
     clip: true;
-    background: Theme.dark ? #0d1015 : #12161e;
+    background: Theme.console;
     private property <bool> compact: self.height < 320px;
 
     // Wait for the inspector split and the virtual list to finish layout.
@@ -662,7 +668,7 @@ export component Logs inherits Rectangle {
             height: 22px; padding-left: 12px; padding-right: 12px;
             Text {
                 text: "Skipped " + LogState.disabled-count + (LogState.disabled-count == 1 ? " container" : " containers") + " with logging disabled";
-                color: #99adc5; font-size: 11.5px; vertical-alignment: center;
+                color: Theme.console-muted; font-size: 11.5px; vertical-alignment: center;
                 overflow: elide;
                 Tooltip { text: @markdown("Open Log filters to see which containers use the `none` logging driver."); }
             }
@@ -671,7 +677,7 @@ export component Logs inherits Rectangle {
             padding-left: 12px; padding-right: 12px; padding-top: 3px;
             Text {
                 text: LogState.error;
-                color: #fca5a5;
+                color: Theme.red;
                 font-size: 11.5px;
                 wrap: word-wrap;
                 max-lines: root.compact ? 1 : 3;
@@ -727,7 +733,7 @@ export component Logs inherits Rectangle {
                 for marker in LogState.marks: Rectangle {
                     width: 6px; height: 2px;
                     y: (parent.height - 3px) * LogState.hits[marker].row / max(1, root.feed.length - 1);
-                    background: #5a7188;
+                    background: Theme.dark ? #5a7188 : Theme.dim;
                     TouchArea {
                         mouse-cursor: pointer;
                         clicked => { LogState.visit(marker); }
@@ -736,12 +742,12 @@ export component Logs inherits Rectangle {
                 Rectangle {
                     width: 7px; height: 3px;
                     y: (parent.height - 3px) * LogState.hits[LogState.hit].row / max(1, root.feed.length - 1);
-                    background: #ff9e33;
+                    background: Theme.dark ? #ff9e33 : Theme.amber;
                 }
             }
             if LogState.cleared: LogButton {
                 x: 8px; y: rail.y + 2px;
-                width: rail.flat ? 26px : 118px; terminal: true; checked: true;
+                width: rail.flat ? 26px : 118px; checked: true;
                 icon: @image-url("icons/rotate-cw.svg");
                 label: rail.flat ? "" : "Restore history"; hint: "Restore history";
                 clicked => { if LogState.build { BuildState.restore(); } else { LogState.fetch(true); } }
@@ -831,7 +837,7 @@ export component Logs inherits Rectangle {
                 height: LogState.logging-off ? parent.height : list.height;
                 x: 0px; width: LogState.logging-off ? parent.width : list.width;
                 horizontal-alignment: center; vertical-alignment: center;
-                font-size: 12px; color: #b6c6dc;
+                font-size: 12px; color: Theme.muted;
                 text: LogState.build ? (LogState.loading ? "Loading logs…"
                         : LogState.error != "" ? "Could not read build logs"
                         : LogState.cleared ? "Terminal cleared" : "No build output recorded.")
@@ -854,7 +860,6 @@ export component Logs inherits Rectangle {
                 width: 126px;
                 label: LogState.paused ? "Resume logs" : "Jump to latest";
                 icon: LogState.paused ? @image-url("icons/play.svg") : @image-url("icons/chevron-down.svg");
-                terminal: true;
                 checked: true;
                 clicked => { LogState.paused = false; root.end(); LogState.fetch(false); }
             }
@@ -864,9 +869,10 @@ export component Logs inherits Rectangle {
         x: parent.width - self.width - 52px; y: parent.height - self.height - 8px;
         width: min(root.width - 24px, notice.preferred-width + 20px);
         height: 24px;
-        background: #273244; border-radius: 3px;
+        background: Theme.dark ? #273244 : Theme.header; border-radius: 3px;
+        border-color: Theme.console-line; border-width: 1px;
         notice := Text {
-            text: LogState.notice; color: #d8dee9; font-size: 11.5px; width: parent.width - 16px;
+            text: LogState.notice; color: Theme.console-text; font-size: 11.5px; width: parent.width - 16px;
             horizontal-alignment: center; vertical-alignment: center; overflow: elide;
         }
     }

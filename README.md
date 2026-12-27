@@ -32,7 +32,7 @@ Run `docker version` and look for both **Client** and **Server**. Press **Ctrl+K
 
 ## Screenshots
 
-The screenshots show sample data on Linux. The interface is in English, with light and dark themes and zoom from 75% to 150%.
+These Linux screenshots show sample data in the light theme at 100% zoom. The interface is in English. You can switch to the dark theme and adjust zoom from 75% to 150%.
 
 **Containers** is shown above. Select a service to inspect its files, mounts, environment variables and resource usage. Open **Exec** for an interactive shell.
 

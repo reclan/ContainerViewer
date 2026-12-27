@@ -23,5 +23,15 @@ export global Theme {
     out property <color> red: dark ? #f87171 : #b91c1c;
     out property <color> green: dark ? #34d399 : #047857;
     out property <color> amber: dark ? #fbbf24 : #b45309;
+
+    // Shared by container and build logs, the Dockerfile viewer and Exec.
+    out property <color> console: dark ? #0d1015 : panel;
+    out property <color> console-text: dark ? #d8dee9 : text;
+    out property <color> console-muted: dark ? #92a4bb : #536277;
+    out property <color> console-info: dark ? #60a5fa : accent;
+    out property <color> console-surface: dark ? #1a222d : toolbar;
+    out property <color> console-line: dark ? #303e50 : line;
+    out property <color> console-error-bg: dark ? #391f28 : #fee2e2;
+    out property <color> console-selection: dark ? #23568b : accent;
     out property <string> mono: "JetBrains Mono";
 }
