@@ -132,10 +132,6 @@ fn reset(ui: &AppWindow, app: &State, info: docker::Info) {
     disk.set_progress("".into());
     let logs = ui.global::<LogState>();
     crate::logs::deactivate(ui);
-    logs.set_sources(Default::default());
-    logs.set_next_sources(Default::default());
-    logs.set_selection_count(0);
-    logs.set_selection_label("All containers".into());
     logs.set_only_id("".into());
     logs.set_query("".into());
     logs.set_paused(false);
