@@ -4,11 +4,12 @@
 
 | Интерфейс | Реализации | Назначение |
 | --- | --- | --- |
-| [DesktopProvider](../src/desktop.rs) | `desktop/unix.rs`, `desktop/windows.rs` | Каталог настроек, запуск проверки GPU, браузер, терминал, диалоги выбора файлов. |
-| [DockerProvider](../src/docker/provider.rs) | `provider/unix.rs`, `provider/windows.rs` | Linux CLI, Windows CLI и WSL. Выбор программы, подписи подключения, формата пути сборки и способа передачи переменных. |
+| [DesktopProvider](../src/desktop.rs) | `desktop/unix.rs`, `desktop/windows.rs`, `desktop/macos.rs` | Оформление окна, каталог настроек, запуск проверки GPU, браузер, терминал, диалоги выбора файлов. |
+| [DockerProvider](../src/docker/provider.rs) | `provider/unix.rs`, `provider/windows.rs`, `provider/macos.rs` | Docker CLI в Linux, macOS, Windows и WSL. Выбор программы, подписи подключения, формата пути сборки и способа передачи переменных. |
 | [ProcessProvider](../src/process/provider.rs) | `process/unix.rs`, `process/windows.rs` | Группы процессов Unix или объекты Job в Windows. Чтение двух потоков, отмена и завершение дочерних процессов. Общий Job следит за сроком выполнения. |
 | [StorageProvider и EnvFileProvider](../src/platform/storage.rs) | `platform/storage/unix.rs`, `platform/storage/windows.rs`, стандартный ввод | Создание и удаление файлов экспорта, время жизни входного файла Docker. |
-| [HostProvider](../src/telemetry.rs) | `telemetry/unix.rs`, `telemetry/windows.rs` | Проверка локальности движка, загрузка CPU и использование памяти. |
+| [HostProvider](../src/telemetry.rs) | `telemetry/unix.rs`, `telemetry/windows.rs`, `telemetry/macos.rs` | Проверка локальности движка, загрузка CPU и использование памяти. |
+| [ShortcutProvider](../src/zoom/shortcuts.rs) | Command в macOS, Control в Linux и Windows | Модификатор в событиях Winit и подсказках Slint. |
 
 ## Правила подключения
 
@@ -20,11 +21,15 @@
 
 ## Проверка
 
-На Linux и Windows выполните `cargo test --locked` и `cargo clippy --locked --all-targets -- -D warnings`. Для дополнительной проверки с реальным локальным Docker и Buildx на Windows выполните в PowerShell
+На Linux, macOS и Windows выполните `cargo test --locked` и `cargo clippy --locked --all-targets -- -D warnings`. Для дополнительной проверки с реальным локальным Docker и Buildx на Windows выполните в PowerShell
 
 ```powershell
 $env:CV_TEST_WSL = 'Ubuntu-24.04'
 cargo test --locked --test windows -- --ignored
 ```
 
-Тест читает данные разделов через Windows CLI, затем через указанный дистрибутив. Без переменной проверяется только Windows CLI. Тест не меняет ресурсы Docker или контекст по умолчанию. Остальные замечания перечислены в [техническом долге](technical-debt.md).
+Тест читает данные разделов через Windows CLI, затем через указанный дистрибутив. Без переменной проверяется только Windows CLI. Тест не меняет ресурсы Docker или контекст по умолчанию.
+
+В macOS при работающем локальном движке с Buildx выполните `cargo test --locked --test macos -- --ignored`. Тест читает данные Docker и сверяет выбранный контекст до и после запросов. Для проверки поиска CLI из Finder запустите собранный тестовый файл с `PATH=/usr/bin:/bin:/usr/sbin:/sbin`.
+
+Остальные замечания перечислены в [техническом долге](technical-debt.md).

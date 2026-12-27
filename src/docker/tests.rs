@@ -330,6 +330,23 @@ fn cleanup_commands_only_target_the_selected_category() {
 }
 
 #[test]
+fn file_listing_keeps_linux_names_and_modes_on_every_host() {
+    let files = files::parse_files(concat!(
+        "-rw-r--r-- 7\0./.odd ' \" $(echo test)\nfilename\0",
+        "drwxr-xr-x 512\0./folder\0",
+        "lrwxrwxrwx 15\0./pointer\0",
+    ))
+    .unwrap();
+    assert_eq!(files.len(), 3);
+    assert!(files[0].is_dir);
+    assert_eq!(files[0].name, "folder");
+    assert_eq!(files[1].name, ".odd ' \" $(echo test)\nfilename");
+    assert_eq!(files[1].size, 7);
+    assert_eq!(files[2].mode, "lrwxrwxrwx");
+    assert!(!files[2].is_dir);
+}
+
+#[test]
 fn file_preview_limits_text_at_a_character_boundary() {
     let preview = files::preview("я".repeat(600_000)).unwrap();
     assert!(preview.len() <= 1024 * 1024);

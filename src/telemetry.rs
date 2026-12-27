@@ -2,12 +2,16 @@
 use crate::docker;
 use std::sync::Mutex;
 
-#[cfg(unix)]
+#[cfg(target_os = "macos")]
+mod macos;
+#[cfg(all(unix, not(target_os = "macos")))]
 mod unix;
 #[cfg(windows)]
 mod windows;
 
-#[cfg(unix)]
+#[cfg(target_os = "macos")]
+use macos as host;
+#[cfg(all(unix, not(target_os = "macos")))]
 use unix as host;
 #[cfg(windows)]
 use windows as host;

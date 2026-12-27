@@ -730,7 +730,7 @@ export component Logs inherits Rectangle {
                     x: 2px; y: 2px;
                     active: LogState.finding;
                     icon: self.active ? @image-url("icons/x.svg") : @image-url("icons/search.svg");
-                    tip: self.active ? "Close search · Esc" : "Find in logs · Ctrl+F";
+                    tip: self.active ? "Close search · Esc" : "Find in logs · \{View.shortcut-modifier}+F";
                     clicked => { if LogState.finding { LogState.close-find(); } else { LogState.open-find(); } }
                 }
                 ToolButton {

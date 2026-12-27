@@ -93,7 +93,9 @@ pub fn read_file(id: &str, path: &str) -> Result<String> {
     preview(exec(id, path, PREVIEW)?)
 }
 
-#[cfg(all(test, unix))]
+// This fixture runs the Linux container script on the host. BSD stat has
+// different flags, so macOS exercises the parser with captured data instead.
+#[cfg(all(test, target_os = "linux"))]
 mod tests {
     use super::*;
     use std::{fs, os::unix::fs::symlink, path::Path, process::Command};

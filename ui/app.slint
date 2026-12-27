@@ -21,8 +21,8 @@ export { DiskState, DiskBucket, DiskEntry } from "disk.slint";
 
 export component AppWindow inherits Window {
     title: "ContainerViewer"; icon: @image-url("icon.svg");
-    no-frame: true;
-    resize-border-width: root.maximized || root.full-screen ? 0px : 5px;
+    no-frame: !View.native-window-controls;
+    resize-border-width: !self.no-frame || root.maximized || root.full-screen ? 0px : 5px;
     preferred-width: 1400px; preferred-height: 875px;
     // Keep the native minimum in monitor pixels. A fractional Slint minimum
     // just above the actual pixel boundary can trigger an unwanted WM resize.

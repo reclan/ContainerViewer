@@ -6,12 +6,16 @@ use std::{
     process::{Command, ExitStatus},
 };
 
-#[cfg(unix)]
+#[cfg(target_os = "macos")]
+mod macos;
+#[cfg(all(unix, not(target_os = "macos")))]
 mod unix;
 #[cfg(windows)]
 mod windows;
 
-#[cfg(unix)]
+#[cfg(target_os = "macos")]
+use macos as host;
+#[cfg(all(unix, not(target_os = "macos")))]
 use unix as host;
 #[cfg(windows)]
 use windows as host;
@@ -30,7 +34,16 @@ pub trait DesktopProvider: Send + Sync {
     }
     fn register(&self) -> Result<()>;
     fn config_dir(&self) -> Option<PathBuf>;
+    fn window_backend(&self) -> slint::BackendSelector {
+        slint::BackendSelector::new()
+    }
+    fn native_window_controls(&self) -> bool {
+        false
+    }
     fn probe_command(&self) -> io::Result<Command>;
+    fn probe_backend(&self) -> slint::BackendSelector {
+        slint::BackendSelector::new()
+    }
     fn open_port(&self, url: &str) -> bool;
     fn run_docker_in_terminal(&self, args: &[&str]) -> Result<ExitStatus>;
 }

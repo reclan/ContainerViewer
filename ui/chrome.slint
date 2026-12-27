@@ -249,7 +249,11 @@ export component TopBar inherits Rectangle {
     height: 38px;
     background: Theme.toolbar;
     HorizontalLayout {
-        cross-axis-alignment: center; padding-left: root.small ? 8px : 12px; padding-bottom: 1px; spacing: root.small ? 2px : 4px;
+        // Native window buttons stay at system scale when the content is zoomed.
+        cross-axis-alignment: center;
+        padding-left: View.native-window-controls ? 86px * 100 / View.zoom : root.small ? 8px : 12px;
+        padding-right: View.native-window-controls ? 10px : 0px;
+        padding-bottom: 1px; spacing: root.small ? 2px : 4px;
         WindowMoveArea {
             width: root.small ? 24px : 131px; height: 37px;
             HorizontalLayout {
@@ -304,10 +308,10 @@ export component TopBar inherits Rectangle {
         Separator {}
         Command {
             icon: Theme.dark ? @image-url("icons/sun.svg") : @image-url("icons/moon.svg");
-            label: Theme.dark ? "Light" : "Dark"; tip: "Switch theme  ·  Ctrl+T"; compact: root.width < 960px;
+            label: Theme.dark ? "Light" : "Dark"; tip: "Switch theme  ·  \{View.shortcut-modifier}+T"; compact: root.width < 960px;
             clicked => { Theme.dark = !Theme.dark; View.persist(); }
         }
-        HorizontalLayout {
+        if !View.native-window-controls: HorizontalLayout {
             horizontal-stretch: 0;
             Rectangle { width: 1px; background: Theme.line; }
             WindowButton { caption: "Minimize"; minimize-button: true; clicked => { root.minimize-window(); } }
@@ -344,7 +348,7 @@ export component StatusBar inherits Rectangle {
             opacity: View.busy && View.connecting == "" ? 0.5 : 1;
             accessible-role: button; accessible-label: "Docker context · \{View.context}";
             accessible-action-default => { View.list-contexts(); }
-            Tooltip { text: @markdown("Switch Docker context · Ctrl+K\n\n\{View.context} · \{View.engine}"); }
+            Tooltip { text: @markdown("Switch Docker context · \{View.shortcut-modifier}+K\n\n\{View.context} · \{View.engine}"); }
             HorizontalLayout {
                 padding-left: 5px; padding-right: 5px; spacing: 4px; cross-axis-alignment: center;
                 context-label := StatusLabel { text: View.context; font-family: Theme.mono; font-weight: 500; color: Theme.text; }
@@ -364,7 +368,7 @@ export component StatusBar inherits Rectangle {
         if root.width >= 1180px && View.page != 5 && View.page != 2: StatusLabel { text: "Right-click row for actions"; }
         if root.width >= 900px: StatusLabel {
             font-family: Theme.mono;
-            text: View.maximized ? "Ctrl+Enter restore  ·  Esc close" : "Ctrl+T theme  ·  / filter";
+            text: View.maximized ? "\{View.shortcut-modifier}+Enter restore  ·  Esc close" : "\{View.shortcut-modifier}+T theme  ·  / filter";
         }
         zoom-trigger := ZoomTrigger { enabled: DiskState.stage == 0; }
     }
