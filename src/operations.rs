@@ -38,6 +38,7 @@ pub fn tab(ui: &AppWindow, state: &State, tab: &str) {
             ui,
             &state.borrow().containers,
             view.get_detail_key().as_str(),
+            Refresh::Navigate,
         );
     } else if tab != "Logs" {
         logs::deactivate(ui);

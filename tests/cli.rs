@@ -76,6 +76,10 @@ if [ "$CONTAINER_VIEWER_CLI_TEST" = "image_usage_reuses_reported_counts_across_t
         '{"ID":"sha256:def","Containers":0}'
     exit 0
 fi
+if [ "$CONTAINER_VIEWER_CLI_TEST" = "replacing_inventory_stops_pending_mount_lookup" ] && [ "$1 $2" = "container inspect" ]; then
+    : > inspecting
+    exec /bin/sleep 8
+fi
 if [ "$CONTAINER_VIEWER_CLI_TEST" = "volume_preview_precedes_mounts_and_supersedes_pending_count" ]; then
     wait_for_preview() {
         attempts=0
@@ -362,6 +366,33 @@ fn volume_inventory_survives_unavailable_disk_usage() {
             "--",
             "abc",
         ]);
+    });
+}
+
+#[test]
+fn replacing_inventory_stops_pending_mount_lookup() {
+    isolated("replacing_inventory_stops_pending_mount_lookup", || {
+        let mut slot = docker::ReadSlot::default();
+        let first = slot.replace();
+        let started = Instant::now();
+        let result = first.run(|| {
+            docker::volume_inventory_with_preview(|_| {
+                while !std::path::Path::new("inspecting").exists() {
+                    assert!(started.elapsed() < Duration::from_secs(3));
+                    std::thread::sleep(Duration::from_millis(10));
+                }
+                slot.replace();
+            })
+        });
+        assert!(result.unwrap_err().to_string().contains("cancelled"));
+        assert!(started.elapsed() < Duration::from_secs(5));
+        let calls = fs::read_to_string("argv").unwrap();
+        assert_eq!(calls.matches("container\0inspect\0").count(), 1);
+        fs::remove_file("argv").unwrap();
+
+        // Reuse this thread and Docker session after the cancelled request.
+        assert_eq!(docker::builds().unwrap().len(), 1);
+        invocation(&["buildx", "history", "ls", "--format", "json", "--no-trunc"]);
     });
 }
 

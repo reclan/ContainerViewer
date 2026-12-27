@@ -11,6 +11,13 @@
 | [Exec](../src/desktop/windows.rs) | If the app starts with redirected streams, Exec may inherit them. | Launch from Start and again with stdin, stdout and stderr redirected. Verify interactive input and output in a separate terminal with `docker exec -it`. |
 | [Export permissions](../src/platform/storage/windows/private.rs) | If the filesystem cannot enforce the required permissions, a failed access check can leave an empty file that blocks a retry at the same path. No data is written. | Simulate an ACL check failure. Delete the newly created file by handle when possible, or warn the user that the file remains. |
 
+## Open · All platforms · Low
+
+- [Zoom](../src/zoom.rs) writes settings on the UI thread for each step. Combine rapid changes and flush the final value on exit. Check that the previous file survives a failed write.
+- [Docker contexts](../src/docker/context.rs) can cache a fallback endpoint after a temporary inspect failure. Retry with backoff and verify recovery without switching contexts.
+- [Combined logs](../src/logs.rs) wait for the slowest container in each batch of four. Test a slow source alongside fast ones before switching to a queue with four workers. Keep the ordering and memory limits.
+- [Build logs](../src/logs.rs) still compare the full plain text on the UI thread. Measure input latency during long builds and move the comparison to the producer if needed.
+
 ## Closed on review · Low
 
 - File dialogs in `operations.rs` and `logs.rs` now go through `DesktopProvider`. Only the desktop module calls `rfd`.

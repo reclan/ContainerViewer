@@ -73,7 +73,6 @@ pub(super) fn load(ui: &AppWindow, state: &State, d: &mut Data, force: bool) {
     };
     let data = state.clone();
     let visible = d.builds.clone();
-    ui.global::<BuildState>().set_loading(true);
     work(
         ui,
         move || {
@@ -233,6 +232,7 @@ pub(super) fn update(ui: &AppWindow, d: &Data) {
         return;
     }
     let panel = ui.global::<BuildState>();
+    panel.set_loading(!d.workspace.pending.is_empty() || d.workspace.older.pending.is_some());
     let mut runs = runs(d, &v.get_detail_key());
     let mut times: Vec<_> = runs.iter().filter_map(|(_, t)| *t).collect();
     let mid = median(&mut times);

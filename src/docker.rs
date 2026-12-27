@@ -13,8 +13,8 @@ mod tests;
 
 pub use actions::*;
 pub use context::{
-    DIRECT_HOST_LABEL, Snapshot, command, context_name, contexts, local_endpoint, snapshot,
-    switch_context, terminal_command,
+    DIRECT_HOST_LABEL, ReadSlot, ReadTicket, Snapshot, command, context_name, contexts,
+    local_endpoint, snapshot, switch_context, terminal_command,
 };
 pub use disk::{
     disk, disk_reclaimable, volume_inventory, volume_inventory_with_preview, volume_usage, volumes,
@@ -24,8 +24,7 @@ pub use model::*;
 
 use anyhow::{Result, bail, ensure};
 use cli::{
-    Fields, JSON, build_id, bytes, identifier, image_ref, inspect_many, iso, json, rows, run,
-    strip_ansi,
+    Fields, JSON, build_id, bytes, identifier, image_ref, inspect_many, iso, json, rows, strip_ansi,
 };
 use regex::Regex;
 use serde_json::Value;
@@ -73,7 +72,7 @@ pub fn inspect(kind: &str, id: &str) -> Result<Value> {
         "image" => image_ref(id)?,
         "container" | "volume" => identifier(id, kind)?,
         "build" => {
-            return json(
+            return cli::read_json(
                 &[
                     "buildx",
                     "history",
@@ -88,7 +87,7 @@ pub fn inspect(kind: &str, id: &str) -> Result<Value> {
         }
         _ => bail!("Unknown resource type."),
     };
-    let mut result = json(&[kind, "inspect", "--", id], 30)?;
+    let mut result = cli::read_json(&[kind, "inspect", "--", id], 30)?;
     ensure!(result[0].is_object(), "Docker did not return a {kind}.");
     Ok(result[0].take())
 }
@@ -196,7 +195,7 @@ pub fn containers() -> Result<Vec<Container>> {
 }
 
 fn read_containers() -> Result<Vec<Container>> {
-    let output = run(
+    let output = cli::read(
         &[
             "container",
             "ls",
