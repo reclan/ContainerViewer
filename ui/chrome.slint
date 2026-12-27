@@ -61,6 +61,12 @@ component Meter inherits VerticalLayout {
     }
 }
 
+component SettingsButton inherits Button {
+    flat: true; icon: @image-url("icons/settings.svg"); tip: "Settings";
+    active: View.dialog == "settings";
+    clicked => { if View.dialog == "" { View.dialog = "settings"; } }
+}
+
 export component Sidebar inherits Rectangle {
     in property <bool> small;
     private property <[image]> icons: [@image-url("icons/box.svg"),@image-url("icons/layers.svg"),
@@ -75,10 +81,7 @@ export component Sidebar inherits Rectangle {
             if !root.small: HorizontalLayout {
                 padding-left: 6px; height: 26px; cross-axis-alignment: center;
                 Section { text: "ENGINE"; }
-                Button {
-                    flat: true; icon: @image-url("icons/settings.svg"); tip: "Settings"; width: 23px; height: 22px; size: 13px; inset: 4px;
-                    clicked => { View.action("settings",""); }
-                }
+                SettingsButton { width: 23px; height: 22px; size: 13px; inset: 4px; }
                 Button {
                     flat: true; icon: @image-url("icons/panel-left.svg"); tip: "Collapse sidebar"; width: 23px; height: 22px; size: 13px; inset: 4px;
                     clicked => { View.compact = true; View.persist(); }
@@ -100,7 +103,7 @@ export component Sidebar inherits Rectangle {
         Rectangle { vertical-stretch: 1; }
         if root.small: VerticalLayout {
             padding-left: 6px; padding-right: 6px;
-            Button { flat: true; icon: @image-url("icons/settings.svg"); tip: "Settings"; height: 28px; size: 15px; clicked => { View.action("settings",""); } }
+            SettingsButton { height: 28px; size: 15px; }
             Button { flat: true; icon: @image-url("icons/panel-left.svg"); tip: "Expand sidebar"; height: 28px; size: 15px;
                 clicked => { View.compact = false; View.persist(); } }
         }

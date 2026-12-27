@@ -1,0 +1,263 @@
+import { Theme } from "theme.slint";
+import { View } from "state.slint";
+import { Button, Check, Glyph, Label } from "controls.slint";
+
+component SettingRow inherits HorizontalLayout {
+    height: 32px;
+    padding-left: 12px; padding-right: 12px;
+    cross-axis-alignment: center;
+    spacing: 8px;
+}
+
+component Choice inherits Rectangle {
+    in property <string> name;
+    in property <image> icon;
+    in property <[string]> options;
+    in property <int> selected;
+    callback choose(int);
+    forward-focus: keys;
+    out property <bool> has-focus: keys.has-focus;
+    width: 166px; height: 24px;
+    border-radius: 4px; border-width: 1px;
+    border-color: keys.has-focus ? Theme.accent : hit.has-hover ? Theme.strong : Theme.line;
+    background: hit.has-hover ? Theme.hover : Theme.input;
+    accessible-role: combobox;
+    accessible-label: name;
+    accessible-value: options[selected];
+    accessible-action-default => { root.open(); }
+
+    function open() {
+        keys.focus();
+        menu.show();
+    }
+
+    HorizontalLayout {
+        padding-left: 8px; padding-right: 7px; spacing: 7px; cross-axis-alignment: center;
+        Glyph { size: 13px; source: root.icon; }
+        Label { text: root.options[root.selected]; font-size: 11.5px; horizontal-stretch: 1; }
+        Glyph { size: 12px; source: @image-url("icons/chevron-down.svg"); }
+    }
+    keys := FocusScope {
+        key-pressed(e) => {
+            if e.text == Key.Space || e.text == Key.Return || e.text == Key.DownArrow || e.text == Key.UpArrow {
+                root.open(); return accept;
+            }
+            reject
+        }
+    }
+    hit := TouchArea { clicked => { root.open(); } }
+
+    menu := PopupWindow {
+        y: root.height + 3px; width: root.width; height: root.options.length * 25px + 8px;
+        close-policy: close-on-click-outside;
+        Rectangle {
+            background: Theme.panel; border-color: Theme.strong; border-width: 1px; border-radius: 4px;
+            list := FocusScope {
+                private property <int> cursor: root.selected;
+                init => { self.focus(); }
+                key-pressed(e) => {
+                    if e.text == Key.Escape { menu.close(); }
+                    if e.text == Key.DownArrow { self.cursor = min(root.options.length - 1, self.cursor + 1); }
+                    if e.text == Key.UpArrow { self.cursor = max(0, self.cursor - 1); }
+                    if e.text == Key.Return || e.text == Key.Space { root.choose(self.cursor); menu.close(); }
+                    accept
+                }
+                VerticalLayout {
+                    padding: 4px;
+                    for option[i] in root.options: Rectangle {
+                        height: 25px; border-radius: 3px;
+                        background: area.has-hover ? Theme.hover : list.cursor == i ? Theme.wash : transparent;
+                        Label { x: 6px; text: option; font-size: 11.5px; }
+                        if root.selected == i: Glyph {
+                            x: parent.width - 19px; size: 13px;
+                            colorize: Theme.accent; source: @image-url("icons/check.svg");
+                        }
+                        accessible-role: button; accessible-label: option;
+                        accessible-action-default => { area.clicked(); }
+                        area := TouchArea { clicked => { root.choose(i); menu.close(); } }
+                    }
+                }
+            }
+        }
+    }
+}
+
+component EngineRow inherits HorizontalLayout {
+    in property <string> label;
+    in property <string> value;
+    height: 22px;
+    padding-left: 12px; padding-right: 12px;
+    Label { width: 92px; text: root.label; color: Theme.muted; font-size: 11.5px; }
+    Rectangle {
+        min-width: 0; horizontal-stretch: 1; clip: true;
+        // Elide long identifiers until the user selects the full, unmodified text.
+        if !field.has-focus: Label {
+            width: 100%; text: field.text; font-family: Theme.mono; font-size: 11px;
+            accessible-role: none;
+        }
+        field := TextInput {
+            width: 100%; height: 100%; single-line: true; read-only: true;
+            text: root.value == "" ? "—" : root.value;
+            font-family: Theme.mono; font-size: 11px; color: self.has-focus ? Theme.text : transparent;
+            vertical-alignment: center; selection-background-color: Theme.accent;
+            accessible-label: root.label;
+        }
+        Tooltip { text: @markdown("\{root.value}"); }
+    }
+}
+
+component Action inherits Button {
+    width: 64px; height: 25px;
+    border-radius: 4px; inset: 6px; label-size: 11.5px;
+    forward-focus: keys;
+    out property <bool> has-focus: keys.has-focus;
+    border-color: keys.has-focus ? (root.primary ? white : Theme.accent) : Theme.line;
+    border-width: keys.has-focus || !root.primary ? 1px : 0px;
+    keys := FocusScope {
+        // The inherited Button handles pointer input, including the first press.
+        focus-on-click: false;
+        key-pressed(e) => {
+            if e.text == Key.Return || e.text == Key.Space { root.clicked(); return accept; }
+            reject
+        }
+    }
+}
+
+export component SettingsPanel inherits FocusScope {
+    in property <length> sidebar-width;
+    in property <length> sidebar-top;
+    in property <length> sidebar-bottom;
+    in property <bool> compact;
+
+    // Only Save commits this panel's draft.
+    private property <bool> dark: Theme.dark;
+    private property <bool> grouped: View.grouped;
+    private property <int> interval: View.interval;
+    private property <[int]> seconds: [0, 2, 5, 10, 30];
+    function save() {
+        let regroup = View.page == 0 && View.grouped != root.grouped;
+        Theme.dark = root.dark;
+        View.grouped = root.grouped;
+        View.interval = root.interval;
+        View.persist();
+        View.dialog = "";
+        if regroup { View.update(); }
+    }
+
+    init => { self.focus(); }
+    capture-key-pressed(e) => {
+        if e.text == Key.Escape { View.dialog = ""; return accept; }
+        if e.modifiers.control && e.text == Key.Return { root.save(); return accept; }
+        if e.text == Key.Tab || e.text == Key.Backtab {
+            if e.modifiers.shift || e.text == Key.Backtab {
+                if save-key.has-focus { cancel-key.focus(); }
+                else if cancel-key.has-focus { grouping.focus(); }
+                else if grouping.has-focus { refresh.focus(); }
+                else if refresh.has-focus { appearance.focus(); }
+                else { save-key.focus(); }
+            } else {
+                if appearance.has-focus { refresh.focus(); }
+                else if refresh.has-focus { grouping.focus(); }
+                else if grouping.has-focus { cancel-key.focus(); }
+                else if cancel-key.has-focus { save-key.focus(); }
+                else { appearance.focus(); }
+            }
+            return accept;
+        }
+        reject
+    }
+
+    TouchArea { clicked => { View.dialog = ""; } scroll-event(_) => { accept } }
+    Rectangle {
+        x: root.sidebar-width + 4px;
+        y: root.compact ? root.sidebar-bottom - self.height - 4px : root.sidebar-top + 4px;
+        width: 344px; height: content.preferred-height;
+        background: Theme.panel; border-width: 1px; border-color: Theme.line; border-radius: 5px;
+        drop-shadow-color: Theme.dark ? #0009 : #10192830;
+        drop-shadow-blur: 14px; drop-shadow-offset-y: 3px;
+        accessible-role: form; accessible-label: "Settings";
+        TouchArea {}
+        content := VerticalLayout {
+            padding: 1px;
+            SettingRow {
+                padding-right: 5px;
+                Label { text: "Settings"; font-weight: 600; font-size: 12.5px; horizontal-stretch: 1; }
+                Button {
+                    flat: true; icon: @image-url("icons/x.svg"); tip: "Close · Esc";
+                    width: 22px; height: 22px; size: 13px; inset: 4px;
+                    clicked => { View.dialog = ""; }
+                }
+            }
+            Rectangle { height: 1px; background: Theme.line; }
+            VerticalLayout {
+                padding-top: 6px; padding-bottom: 5px;
+                SettingRow {
+                    Label { text: appearance.name; font-size: 12px; horizontal-stretch: 1; }
+                    appearance := Choice {
+                        name: "Theme"; options: ["Light", "Dark"];
+                        icon: root.dark ? @image-url("icons/moon.svg") : @image-url("icons/sun.svg");
+                        selected: root.dark ? 1 : 0;
+                        choose(i) => { root.dark = i == 1; }
+                    }
+                }
+                SettingRow {
+                    Label { text: refresh.name; font-size: 12px; horizontal-stretch: 1; }
+                    refresh := Choice {
+                        name: "Auto-refresh"; icon: @image-url("icons/clock.svg");
+                        options: ["Manual", "Every 2 seconds", "Every 5 seconds", "Every 10 seconds", "Every 30 seconds"];
+                        selected: root.interval == 0 ? 0 : root.interval == 2 ? 1
+                            : root.interval == 5 ? 2 : root.interval == 10 ? 3 : 4;
+                        choose(i) => { root.interval = root.seconds[i]; }
+                    }
+                }
+                grouping := FocusScope {
+                    height: 32px;
+                    key-pressed(e) => {
+                        if e.text == Key.Return || e.text == Key.Space { root.grouped = !root.grouped; return accept; }
+                        reject
+                    }
+                    SettingRow {
+                        Label {
+                            text: "Group containers by Compose project"; font-size: 12px; horizontal-stretch: 1;
+                            color: grouping.has-focus ? Theme.accent : Theme.text;
+                            TouchArea { clicked => { root.grouped = !root.grouped; } }
+                        }
+                        Check {
+                            checked: root.grouped; accessible-label: "Group containers by Compose project";
+                            clicked => { root.grouped = !root.grouped; }
+                        }
+                    }
+                }
+            }
+            Rectangle { height: 1px; background: Theme.line; }
+            VerticalLayout {
+                padding-bottom: 8px;
+                SettingRow {
+                    Label {
+                        text: "DOCKER ENGINE"; font-size: 10.5px; font-weight: 600;
+                        letter-spacing: 0.42px; color: Theme.muted; horizontal-stretch: 1;
+                    }
+                    Rectangle { width: 7px; height: 7px; border-radius: 4px;
+                        background: View.online == 1 ? #10b981 : View.online == 0 ? Theme.red : Theme.dim; }
+                    Label {
+                        text: View.online == 0 ? "Offline" : View.online < 0 ? "Connecting…"
+                            : View.version == "" ? "Connected" : View.version;
+                        color: Theme.muted; font-size: 11px; font-family: Theme.mono;
+                        horizontal-stretch: 0; max-width: 180px;
+                    }
+                }
+                EngineRow { label: "Context"; value: View.context; }
+                EngineRow { label: "Host"; value: View.online == 1 ? View.engine-host : ""; }
+                EngineRow { label: "Platform"; value: View.online == 1 ? View.engine-platform : ""; }
+                EngineRow { label: "Resources"; value: View.online == 1 ? View.engine-capacity : ""; }
+            }
+            Rectangle { height: 1px; background: Theme.line; }
+            SettingRow {
+                height: 42px; spacing: 6px;
+                Rectangle { horizontal-stretch: 1; }
+                cancel-key := Action { label: "Cancel"; clicked => { View.dialog = ""; } }
+                save-key := Action { label: "Save"; primary: true; clicked => { root.save(); } }
+            }
+        }
+    }
+}

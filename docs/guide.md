@@ -1,6 +1,6 @@
 # ContainerViewer user guide
 
-[Русский](guide.ru.md) · [README](../README.md) · [Downloads](https://github.com/reclan/ContainerViewer/releases/tag/v0.1.12)
+[Русский](guide.ru.md) · [README](../README.md) · [Downloads](https://github.com/reclan/ContainerViewer/releases/tag/v0.1.13)
 
 ContainerViewer uses your Docker CLI. To check access to the engine, run `docker version` from the account you use for the app. Look for both **Client** and **Server**. For **Builds**, also check `docker buildx history ls`.
 
@@ -8,7 +8,7 @@ ContainerViewer uses your Docker CLI. To check access to the engine, run `docker
 
 ## Windows 10 and 11 x64
 
-Run `container-viewer_0.1.12_x64_setup.exe` and open **ContainerViewer** from Start. The installer runs for the current user.
+Run `container-viewer_0.1.13_x64_setup.exe` and open **ContainerViewer** from Start. The installer runs for the current user.
 
 - For **Windows**, make sure `docker.exe` is on your `PATH`.
 - For **Docker in WSL2**, press **Ctrl+K** and select a distribution such as **WSL: Ubuntu-24.04**. The app runs the Linux CLI in its `default` context without requiring Docker Desktop or WSLg. To check connectivity in PowerShell, run `wsl.exe -d Ubuntu-24.04 --exec docker --context default version` with your distribution name.
@@ -19,7 +19,7 @@ When starting a container, the Windows CLI reads environment variables from a pr
 
 ## macOS
 
-Open `container-viewer_0.1.12_universal.dmg` and drag **ContainerViewer** to **Applications**. The same app runs on Apple Silicon and Intel with macOS 13 or later. The app is signed ad hoc. Apple has not notarized it, so macOS may block the first launch.
+Open `container-viewer_0.1.13_universal.dmg` and drag **ContainerViewer** to **Applications**. The same app runs on Apple Silicon and Intel with macOS 13 or later. The app is signed ad hoc. Apple has not notarized it, so macOS may block the first launch.
 
 Start your Docker VM or choose a remote context with **⌘K**. When launched from Finder, the app also looks for `docker` in `~/.docker/bin`, `/opt/homebrew/bin`, `/usr/local/bin` and `/Applications/Docker.app/Contents/Resources/bin`. For a custom CLI path, run `/Applications/ContainerViewer.app/Contents/MacOS/container-viewer` from a shell where `docker version` works.
 
@@ -30,7 +30,7 @@ Start your Docker VM or choose a remote context with **⌘K**. When launched fro
 On Ubuntu or Debian, open a terminal in the download directory. Pick the package that matches `dpkg --print-architecture`, including `arm64` on DGX Spark.
 
 ```sh
-sudo apt install "./container-viewer_0.1.12_$(dpkg --print-architecture).deb"
+sudo apt install "./container-viewer_0.1.13_$(dpkg --print-architecture).deb"
 container-viewer
 ```
 
@@ -109,7 +109,9 @@ On a Mac, use **⌘** in place of **Ctrl**. **⌘W** closes the window.
 
 ## Settings and rendering
 
-Click the percentage at the bottom right to set zoom from 75% to 150%. Change the refresh interval in **Settings**. Automatic refreshes of **Volumes** and **Disk Usage** run at most once every 30 seconds.
+Click the gear in the sidebar to open **Settings**. Choose a theme, refresh interval and whether to group containers by Compose project. **Save** applies the changes. **Esc** or a click outside the panel discards them.
+
+Click the percentage at the bottom right to set zoom from 75% to 150%. Automatic refreshes of **Volumes** and **Disk Usage** run at most once every 30 seconds.
 
 | Platform | Settings file |
 | --- | --- |
@@ -127,7 +129,7 @@ SLINT_BACKEND=winit-femtovg container-viewer
 
 ## Building from source
 
-See the [Windows](https://github.com/reclan/ContainerViewer/blob/v0.1.12/packaging/windows/README.md) and [macOS](https://github.com/reclan/ContainerViewer/blob/v0.1.12/packaging/macos/README.md) instructions. On Linux, use Rust 1.95 or later and a system linker. Run these commands in the repository root.
+See the [Windows](https://github.com/reclan/ContainerViewer/blob/v0.1.13/packaging/windows/README.md) and [macOS](https://github.com/reclan/ContainerViewer/blob/v0.1.13/packaging/macos/README.md) instructions. On Linux, use Rust 1.95 or later and a system linker. Run these commands in the repository root.
 
 ```sh
 cargo test --locked

@@ -26,6 +26,7 @@ export component Button inherits Rectangle {
     in property <bool> flat;
     in property <color> ink: primary ? white : active ? Theme.accent : danger ? Theme.red : flat ? Theme.muted : Theme.text;
     in property <length> size: 16px;
+    in property <length> label-size: 13px;
     in property <length> inset: label == "" ? 7px : 13px;
     callback clicked;
     preferred-width: contents.preferred-width;
@@ -46,7 +47,7 @@ export component Button inherits Rectangle {
         spacing: 7px; padding-left: root.inset; padding-right: root.inset;
         if root.icon.width > 0: Glyph { size: root.size; source: root.icon; colorize: root.ink; }
         if root.label != "": Text {
-            color: root.ink; text: root.label; font-size: 13px; font-weight: 600;
+            color: root.ink; text: root.label; font-size: root.label-size; font-weight: 600;
             vertical-alignment: center; horizontal-alignment: center;
         }
     }
