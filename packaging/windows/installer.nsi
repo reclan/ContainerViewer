@@ -52,6 +52,10 @@ LangString InUse ${LANG_ENGLISH} "Close ContainerViewer and try again."
 LangString InUse ${LANG_RUSSIAN} "Закройте ContainerViewer и повторите попытку."
 LangString WrongFolder ${LANG_ENGLISH} "Use the registered installation folder for updates and removal, or an empty folder for a new installation."
 LangString WrongFolder ${LANG_RUSSIAN} "Для обновления и удаления используйте папку установленного приложения. Для новой установки нужна пустая папка."
+LangString RegisterFailed ${LANG_ENGLISH} "Setup could not register the installation folder. Check your Windows account permissions and try again."
+LangString RegisterFailed ${LANG_RUSSIAN} "Не удалось зарегистрировать папку установки. Проверьте права учётной записи Windows и повторите попытку."
+LangString FolderFailed ${LANG_ENGLISH} "Setup cannot write to the installation folder. Check the path and permissions, then try again."
+LangString FolderFailed ${LANG_RUSSIAN} "Не удалось записать файлы в папку установки. Проверьте путь и права доступа, затем повторите попытку."
 
 Function .onInit
   ${IfNot} ${RunningX64}
@@ -78,7 +82,11 @@ Section "ContainerViewer ${VERSION}" Core
   SetShellVarContext current
   ReadRegStr $0 HKCU "${UNINSTALL_KEY}" "InstallLocation"
   ${If} $0 == ""
-    ${If} ${FileExists} "$INSTDIR\*.*"
+    ; A pending extraction authorizes a retry only at its own path. Unlike
+    ; a completed install it never prevents starting in a new empty folder.
+    ReadRegStr $1 HKCU "${UNINSTALL_KEY}" "PendingLocation"
+    ${If} $1 != "$INSTDIR"
+    ${AndIf} ${FileExists} "$INSTDIR\*.*"
       System::Call 'shlwapi::PathIsDirectoryEmptyW(w "$INSTDIR") i .r1'
       ${If} $1 == 0
         MessageBox MB_OK|MB_ICONSTOP "$(WrongFolder)" /SD IDOK
@@ -92,14 +100,26 @@ Section "ContainerViewer ${VERSION}" Core
   ; Test write access without truncating the previous executable.
   ${If} ${FileExists} "$INSTDIR\${APP}"
     ClearErrors
-    FileOpen $0 "$INSTDIR\${APP}" a
+    FileOpen $2 "$INSTDIR\${APP}" a
     ${If} ${Errors}
       MessageBox MB_OK|MB_ICONSTOP "$(InUse)" /SD IDOK
       Abort
     ${EndIf}
-    FileClose $0
+    FileClose $2
   ${EndIf}
+  ClearErrors
   SetOutPath "$INSTDIR"
+  ${If} ${Errors}
+    MessageBox MB_OK|MB_ICONSTOP "$(FolderFailed)" /SD IDOK
+    Abort
+  ${EndIf}
+  ${If} $0 == ""
+    WriteRegStr HKCU "${UNINSTALL_KEY}" "PendingLocation" "$INSTDIR"
+    ${If} ${Errors}
+      MessageBox MB_OK|MB_ICONSTOP "$(RegisterFailed)" /SD IDOK
+      Abort
+    ${EndIf}
+  ${EndIf}
   File "${ROOT}\target\${TARGET}\release\${APP}"
   File "${ROOT}\README.md"
   File "${ROOT}\README.ru.md"
@@ -121,13 +141,23 @@ Section "ContainerViewer ${VERSION}" Core
   File "${ROOT}\docs\screenshots\builds.png"
   File "${ROOT}\docs\screenshots\disk-usage.png"
   SetOutPath "$INSTDIR"
+  ClearErrors
   WriteUninstaller "$INSTDIR\uninstall.exe"
+  ${If} ${Errors}
+    MessageBox MB_OK|MB_ICONSTOP "$(FolderFailed)" /SD IDOK
+    Abort
+  ${EndIf}
+  WriteRegStr HKCU "${UNINSTALL_KEY}" "InstallLocation" "$INSTDIR"
+  ${If} ${Errors}
+    MessageBox MB_OK|MB_ICONSTOP "$(RegisterFailed)" /SD IDOK
+    Abort
+  ${EndIf}
+  DeleteRegValue HKCU "${UNINSTALL_KEY}" "PendingLocation"
   !insertmacro Shortcut "$SMPROGRAMS" "StartShortcut"
 
   WriteRegStr HKCU "${UNINSTALL_KEY}" "DisplayName" "ContainerViewer"
   WriteRegStr HKCU "${UNINSTALL_KEY}" "DisplayVersion" "${VERSION}"
   WriteRegStr HKCU "${UNINSTALL_KEY}" "Publisher" "ContainerViewer contributors"
-  WriteRegStr HKCU "${UNINSTALL_KEY}" "InstallLocation" "$INSTDIR"
   WriteRegStr HKCU "${UNINSTALL_KEY}" "DisplayIcon" "$INSTDIR\${APP}"
   WriteRegStr HKCU "${UNINSTALL_KEY}" "UninstallString" '"$INSTDIR\uninstall.exe"'
   WriteRegStr HKCU "${UNINSTALL_KEY}" "QuietUninstallString" '"$INSTDIR\uninstall.exe" /S'

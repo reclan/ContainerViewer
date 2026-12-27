@@ -1,12 +1,13 @@
 //! Find in the currently filtered snapshot. Search never modifies the rows used for export.
-use super::{AppWindow, ComponentHandle, LogEntry, LogState, Model, Ordering, Requests, VecModel};
+use super::{AppWindow, ComponentHandle, LogEntry, LogRows, LogState, Model, Ordering, Requests};
 use crate::{LogHit, LogRange, LogRun};
 use regex::RegexBuilder;
-use slint::ModelRc;
+use slint::{ModelRc, SharedString};
+use std::sync::Arc;
 
 const MAX_HITS: usize = 50_000;
 
-#[derive(Default)]
+#[derive(Default, Debug, PartialEq)]
 struct Results {
     hits: Vec<LogHit>,
     lines: Vec<LogRange>,
@@ -15,10 +16,92 @@ struct Results {
     limited: bool,
 }
 
-fn matches(
+// Keep only the currently displayed result. Its read-only models share the
+// same index, so an incremental scan never copies it on the UI thread.
+struct Scan {
+    rows: Arc<[LogEntry]>,
+    query: SharedString,
+    regex: bool,
+    result: Results,
+}
+
+struct IndexModel<T> {
+    scan: Arc<Scan>,
+    select: fn(&Results) -> &[T],
+}
+
+impl<T: Clone + 'static> Model for IndexModel<T> {
+    type Data = T;
+    fn row_count(&self) -> usize {
+        (self.select)(&self.scan.result).len()
+    }
+    fn row_data(&self, row: usize) -> Option<T> {
+        (self.select)(&self.scan.result).get(row).cloned()
+    }
+    fn model_tracker(&self) -> &dyn slint::ModelTracker {
+        &()
+    }
+    fn as_any(&self) -> &dyn std::any::Any {
+        self
+    }
+}
+
+impl Scan {
+    fn model<T: Clone + 'static>(self: &Arc<Self>, select: fn(&Results) -> &[T]) -> ModelRc<T> {
+        ModelRc::new(IndexModel {
+            scan: self.clone(),
+            select,
+        })
+    }
+
+    // Docker tails drop old records and Buildx appends new ones. Reuse only
+    // a verified contiguous overlap. A changed line ends the reusable prefix.
+    fn copy_prefix(&self, rows: &[LogEntry], result: &mut Results, cancelled: &impl Fn() -> bool) {
+        let Some(head) = rows.first() else { return };
+        let Some(base) = self
+            .rows
+            .iter()
+            .take_while(|_| !cancelled())
+            .position(|old| old == head)
+        else {
+            return;
+        };
+        let len = self.rows[base..]
+            .iter()
+            .zip(rows)
+            .take_while(|(a, b)| !cancelled() && a.prefix == b.prefix && a.message == b.message)
+            .count();
+        if len == 0 {
+            return;
+        }
+        let lines = &self.result.lines[base..base + len];
+        let first = lines[0].first;
+        let last = &lines[len - 1];
+        result.runs.extend_from_slice(
+            &self.result.runs[first as usize..(last.first + last.count) as usize],
+        );
+        result.lines.extend(lines.iter().map(|line| LogRange {
+            first: line.first - first,
+            ..line.clone()
+        }));
+        let hits = &self.result.hits;
+        let start = hits.partition_point(|hit| hit.row < base as i32);
+        let end = hits.partition_point(|hit| hit.row < (base + len) as i32);
+        result
+            .hits
+            .extend(hits[start..end].iter().map(|hit| LogHit {
+                row: hit.row - base as i32,
+                run: hit.run - first,
+                ..hit.clone()
+            }));
+    }
+}
+
+fn scan(
     rows: &[LogEntry],
     text: &str,
     regex: bool,
+    previous: Option<&Scan>,
     cancelled: impl Fn() -> bool,
 ) -> Result<Results, String> {
     if text.len() > 4096 {
@@ -40,22 +123,47 @@ fn matches(
                 .unwrap_or("Invalid pattern")
                 .to_owned()
         })?;
+    let previous =
+        previous.filter(|old| !old.result.limited && old.result.lines.len() == old.rows.len());
     let mut result = Results::default();
+    if let Some(old) = previous
+        && old.regex == regex
+        && old.query == text
+    {
+        old.copy_prefix(rows, &mut result, &cancelled);
+    }
+    // Extending a literal on the same immutable snapshot cannot add a hit
+    // to a line that lacked its prefix. Regex edits have no such guarantee.
+    let candidates = previous.filter(|old| {
+        !regex
+            && !old.regex
+            && !old.query.is_empty()
+            && text.starts_with(old.query.as_str())
+            && std::ptr::eq(rows, old.rows.as_ref())
+    });
     let mut full = String::new();
-    let mut last_mark = None;
-    for (row, entry) in rows.iter().enumerate() {
+    let reused = result.lines.len();
+    for (row, entry) in rows.iter().enumerate().skip(reused) {
         if cancelled() {
             break;
         }
-        full.clear();
-        full.push_str(&entry.prefix);
-        full.push_str(&entry.message);
-        let first_hit = result.hits.len() as i32;
         let mut line = LogRange {
             first: result.runs.len() as i32,
             ..Default::default()
         };
-        for m in needle.find_iter(&full) {
+        if candidates.is_some_and(|old| old.result.lines[row].count == 0) {
+            result.lines.push(line);
+            continue;
+        }
+        let value = if entry.prefix.is_empty() {
+            entry.message.as_str()
+        } else {
+            full.clear();
+            full.push_str(&entry.prefix);
+            full.push_str(&entry.message);
+            &full
+        };
+        for m in needle.find_iter(value) {
             if cancelled() {
                 break;
             }
@@ -93,15 +201,18 @@ fn matches(
                 run: result.runs.len() as i32 - 1,
             });
         }
-        // One scrollbar marker per occupied band, independent of the log size.
-        let band = row * 256 / rows.len();
-        if line.count > 0 && Some(band) != last_mark {
-            result.marks.push(first_hit);
-            last_mark = Some(band);
-        }
         result.lines.push(line);
         if result.limited {
             break;
+        }
+    }
+    // Rebucket both reused and new hits when the snapshot length changes.
+    let mut last_mark = None;
+    for (index, hit) in result.hits.iter().enumerate() {
+        let band = hit.row as usize * 256 / rows.len();
+        if Some(band) != last_mark {
+            result.marks.push(index as i32);
+            last_mark = Some(band);
         }
     }
     Ok(result)
@@ -119,6 +230,11 @@ pub(super) fn init(ui: &AppWindow) {
         let Some(ui) = weak.upgrade() else { return };
         let logs = ui.global::<LogState>();
         jobs.interrupt();
+        let previous = logs
+            .get_hits()
+            .as_any()
+            .downcast_ref::<IndexModel<LogHit>>()
+            .map(|old| old.scan.clone());
         logs.set_hits(Default::default());
         logs.set_ranges(Default::default());
         logs.set_marks(Default::default());
@@ -142,18 +258,15 @@ pub(super) fn init(ui: &AppWindow) {
             return;
         }
         let regex = logs.get_regex();
-        let model = logs.get_rows();
-        let rows = model
-            .as_any()
-            .downcast_ref::<super::BuildRows>()
-            .map(|build| build.0.clone())
-            .unwrap_or_else(|| model.iter().collect());
+        let rows = LogRows::snapshot(&logs.get_rows());
         let current = jobs.revision.clone();
         let revision = current.load(Ordering::Relaxed);
         let weak = ui.as_weak();
-        jobs.submit(move || {
+        // A regex search owns no subprocess. Detach this worker so closing
+        // the window never waits for a match on a very long line to return.
+        let _ = jobs.enqueue(move || {
             let cancelled = || current.load(Ordering::Relaxed) != revision;
-            let result = matches(&rows, &query, regex, cancelled);
+            let result = scan(&rows, &query, regex, previous.as_deref(), cancelled);
             if cancelled() {
                 return;
             }
@@ -166,11 +279,17 @@ pub(super) fn init(ui: &AppWindow) {
                 match result {
                     Ok(result) => {
                         let index = position(&result.hits, row, start);
-                        logs.set_runs(ModelRc::new(VecModel::from(result.runs)));
-                        logs.set_ranges(ModelRc::new(VecModel::from(result.lines)));
-                        logs.set_limited(result.limited);
-                        logs.set_hits(ModelRc::new(VecModel::from(result.hits)));
-                        logs.set_marks(ModelRc::new(VecModel::from(result.marks)));
+                        let scan = Arc::new(Scan {
+                            rows,
+                            query,
+                            regex,
+                            result,
+                        });
+                        logs.set_runs(scan.model(|r| &r.runs));
+                        logs.set_ranges(scan.model(|r| &r.lines));
+                        logs.set_limited(scan.result.limited);
+                        logs.set_hits(scan.model(|r| &r.hits));
+                        logs.set_marks(scan.model(|r| &r.marks));
                         logs.invoke_visit(index);
                     }
                     Err(message) => logs.set_find_error(message.into()),
@@ -196,7 +315,9 @@ pub(super) fn refresh(logs: &LogState<'_>, previous: ModelRc<LogEntry>) {
             if logs.get_build() && rows.row_data(hit.row as usize).as_ref() == Some(&entry) {
                 return Some((hit.row, hit.start));
             }
-            let row = rows.iter().position(|line| line == entry)?;
+            let row = LogRows::snapshot(&rows)
+                .iter()
+                .position(|line| *line == entry)?;
             Some((row as i32, hit.start))
         });
     let (row, start) = anchor.unwrap_or((-1, 0));
@@ -207,6 +328,15 @@ pub(super) fn refresh(logs: &LogState<'_>, previous: ModelRc<LogEntry>) {
 mod tests {
     use super::*;
 
+    fn matches(
+        rows: &[LogEntry],
+        query: &str,
+        regex: bool,
+        cancelled: impl Fn() -> bool,
+    ) -> Result<Results, String> {
+        scan(rows, query, regex, None, cancelled)
+    }
+
     fn line(message: &str) -> LogEntry {
         LogEntry {
             message: message.into(),
@@ -214,11 +344,83 @@ mod tests {
         }
     }
 
+    fn indexed(rows: Arc<[LogEntry]>, query: &str, regex: bool) -> Scan {
+        Scan {
+            result: matches(&rows, query, regex, || false).unwrap(),
+            rows,
+            query: query.into(),
+            regex,
+        }
+    }
+
+    #[test]
+    fn tail_shifts_and_appends_preserve_hits_runs_and_scrollbar_bands() {
+        let rows: Arc<[_]> = [
+            line("aaa aa"),
+            line("blank"),
+            LogEntry {
+                prefix: "[AA] ".into(),
+                ..line("aaa aa")
+            },
+            line("Ā ā Aa"),
+            line("skip"),
+        ]
+        .into();
+        for (query, regex) in [("a", false), ("^.*?aa|a|ā", true)] {
+            let old = indexed(rows.clone(), query, regex);
+            for shift in 0..=rows.len() {
+                let mut next = rows[shift..].to_vec();
+                next.push(line("new AA"));
+                next.push(line("more aa"));
+                for edit in [false, true] {
+                    if edit {
+                        next[1] = line("edited A");
+                    }
+                    let refreshed = scan(&next, query, regex, Some(&old), || false).unwrap();
+                    assert_eq!(refreshed, matches(&next, query, regex, || false).unwrap());
+                }
+            }
+        }
+    }
+
+    #[test]
+    fn search_edits_reuse_only_compatible_complete_results() {
+        let old = indexed(
+            [line("a+b"), line("aaaB"), line("b"), line("é → café")].into(),
+            "a+",
+            false,
+        );
+        for (query, regex) in [
+            ("a+b", false),
+            ("a+b", true),
+            ("a", false),
+            ("b", false),
+            ("café", false),
+        ] {
+            let edited = scan(&old.rows, query, regex, Some(&old), || false).unwrap();
+            assert_eq!(edited, matches(&old.rows, query, regex, || false).unwrap());
+        }
+        let changed = [line("a+b"), line("a+B")];
+        let edited = scan(&changed, "a+b", false, Some(&old), || false).unwrap();
+        assert_eq!(edited.hits.len(), 2);
+        let limited = indexed(
+            [line(&"a".repeat(MAX_HITS + 1)), line("apricot")].into(),
+            "a",
+            false,
+        );
+        assert!(limited.result.limited);
+        let narrowed = scan(&limited.rows, "ap", false, Some(&limited), || false).unwrap();
+        assert_eq!(narrowed.hits[0].row, 1);
+        assert!(!narrowed.limited);
+    }
+
     #[test]
     fn finds_build_steps_and_indented_output_after_blank_lines() {
         let (rows, limited) = super::super::build_rows(
             "#1 [build 1/2] RUN echo Тест\r\n\n  тест + ТЕСТ\n#1 CACHED\n#2 exporting layers",
+            None,
         );
+        let rows = rows.unwrap();
         assert!(!limited);
         assert_eq!(rows.len(), 5);
         assert_eq!(rows[1].message, "");
@@ -230,7 +432,7 @@ mod tests {
             .unwrap()
             .hits;
         assert_eq!(hits.iter().map(|h| h.row).collect::<Vec<_>>(), [3, 4]);
-        assert!(super::super::build_rows("").0.is_empty());
+        assert!(super::super::build_rows("", None).0.unwrap().is_empty());
     }
 
     #[test]

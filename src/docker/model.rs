@@ -21,7 +21,7 @@ pub struct Info {
     pub volume_count: Option<usize>,
 }
 
-#[derive(Debug, Clone, Default)]
+#[derive(Debug, Clone, Default, PartialEq)]
 pub struct Container {
     pub id: String,
     pub name: String,
@@ -39,7 +39,7 @@ pub struct Container {
     pub mounts: Vec<Mount>,
 }
 
-#[derive(Debug, Clone, Default)]
+#[derive(Debug, Clone, Default, PartialEq)]
 pub struct Port {
     pub host: String,
     /// Zero denotes a container-only port without a host binding.
@@ -97,7 +97,7 @@ impl Port {
     }
 }
 
-#[derive(Debug, Clone, Default)]
+#[derive(Debug, Clone, Default, PartialEq)]
 pub struct Mount {
     pub name: String,
     pub source: String,

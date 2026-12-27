@@ -2,7 +2,7 @@
 //! inside the target, with its configured user and no host-side shell.
 use super::{
     FileEntry,
-    cli::{identifier, run},
+    cli::{identifier, read},
 };
 use anyhow::{Context, Result, anyhow, ensure};
 
@@ -43,7 +43,7 @@ fn exec(id: &str, path: &str, script: &'static str) -> Result<String> {
         "viewer",
         path,
     ];
-    let out = run(&args, 20).map_err(|err| {
+    let out = read(&args, 20).map_err(|err| {
         anyhow!(
             "File browsing requires a running Linux container with /bin/sh, stat and head. {err}"
         )

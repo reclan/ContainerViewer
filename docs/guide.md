@@ -1,6 +1,6 @@
 # ContainerViewer user guide
 
-[Русский](guide.ru.md) · [README](../README.md) · [Downloads](https://github.com/reclan/ContainerViewer/releases/tag/v0.1.11)
+[Русский](guide.ru.md) · [README](../README.md) · [Downloads](https://github.com/reclan/ContainerViewer/releases/tag/v0.1.12)
 
 ContainerViewer uses your Docker CLI. To check access to the engine, run `docker version` from the account you use for the app. Look for both **Client** and **Server**. For **Builds**, also check `docker buildx history ls`.
 
@@ -8,7 +8,7 @@ ContainerViewer uses your Docker CLI. To check access to the engine, run `docker
 
 ## Windows 10 and 11 x64
 
-Run `container-viewer_0.1.11_x64_setup.exe` and open **ContainerViewer** from Start. The installer runs for the current user.
+Run `container-viewer_0.1.12_x64_setup.exe` and open **ContainerViewer** from Start. The installer runs for the current user.
 
 - For **Windows**, make sure `docker.exe` is on your `PATH`.
 - For **Docker in WSL2**, press **Ctrl+K** and select a distribution such as **WSL: Ubuntu-24.04**. The app runs the Linux CLI in its `default` context without requiring Docker Desktop or WSLg. To check connectivity in PowerShell, run `wsl.exe -d Ubuntu-24.04 --exec docker --context default version` with your distribution name.
@@ -19,7 +19,7 @@ When starting a container, the Windows CLI reads environment variables from a pr
 
 ## macOS
 
-Open `container-viewer_0.1.11_universal.dmg` and drag **ContainerViewer** to **Applications**. The same app runs on Apple Silicon and Intel with macOS 13 or later. The app is signed ad hoc. Apple has not notarized it, so macOS may block the first launch.
+Open `container-viewer_0.1.12_universal.dmg` and drag **ContainerViewer** to **Applications**. The same app runs on Apple Silicon and Intel with macOS 13 or later. The app is signed ad hoc. Apple has not notarized it, so macOS may block the first launch.
 
 Start your Docker VM or choose a remote context with **⌘K**. When launched from Finder, the app also looks for `docker` in `~/.docker/bin`, `/opt/homebrew/bin`, `/usr/local/bin` and `/Applications/Docker.app/Contents/Resources/bin`. For a custom CLI path, run `/Applications/ContainerViewer.app/Contents/MacOS/container-viewer` from a shell where `docker version` works.
 
@@ -30,7 +30,7 @@ Start your Docker VM or choose a remote context with **⌘K**. When launched fro
 On Ubuntu or Debian, open a terminal in the download directory. Pick the package that matches `dpkg --print-architecture`, including `arm64` on DGX Spark.
 
 ```sh
-sudo apt install "./container-viewer_0.1.11_$(dpkg --print-architecture).deb"
+sudo apt install "./container-viewer_0.1.12_$(dpkg --print-architecture).deb"
 container-viewer
 ```
 
@@ -38,7 +38,7 @@ Run the app as your regular user in a graphical session. For X2Go, use a termina
 
 ## Docker contexts
 
-Press **Ctrl+K** (**⌘K** on Mac) or click the context in the status bar. Choose a connection and press **Enter**. **F5** reloads the list. A failed connection leaves the previous one active.
+Press **Ctrl+K** (**⌘K** on Mac) or click the context in the status bar. Choose a connection and press **Enter**. A failed connection leaves the previous one active. If discovery fails in Windows or WSL, the list still shows available connections. Press **F5** to retry.
 
 The app reads the CLI settings, including `DOCKER_CONTEXT` and `DOCKER_HOST`, at startup. Select **DOCKER_HOST (env)** to return to a direct address. Switching affects only this window. Running `docker context use` elsewhere leaves the window on its current context. **Close the app before changing the endpoint of an existing context.**
 
@@ -51,11 +51,13 @@ Click a container to open its details. Drag the divider to resize the pane or do
 - **Inspect** hides environment values. Click the eye to show or hide one. **The full JSON includes all values.** Check JSON, logs and files for secrets before sharing.
 - **Exec** runs `docker exec -it`. Choose a shell installed in the image. Use a named context if `DOCKER_HOST` contains credentials or a query string.
 - **Files** previews text files up to 1 MiB in running Linux containers with `/bin/sh`, `stat` and `head`.
-- **Stats** shows container metrics. Network and disk rates need two samples. Totals above the table come from `docker stats`. Host metrics are unavailable on macOS or when the app cannot verify a local engine.
+- **Stats** shows container metrics. Network and disk rates need two samples. Totals above the table come from `docker stats`. The app samples these metrics only while **Containers** is open. After a long gap, the charts start a new series. Host metrics are unavailable on macOS or when the app cannot verify a local engine.
 
 ## Logs
 
 Open **Logs** for a time-ordered view across containers. Press **/** or click **Log filters** to select containers, time range, stream and line limit. Increase the limit for busy containers. For one container, open **Containers → Logs** and click the funnel. You can pause updates and export filtered lines to a new private file.
+
+Container logs keep up to 100,000 lines and 32 MiB of text in total. If either limit is reached, the viewer warns you and keeps recent lines from each container. Search, filters and export use only the retained lines. Select fewer containers or narrow the time range to focus on a busy service.
 
 Search works the same way in individual container logs, combined logs and build logs.
 
@@ -125,7 +127,7 @@ SLINT_BACKEND=winit-femtovg container-viewer
 
 ## Building from source
 
-See the [Windows](https://github.com/reclan/ContainerViewer/blob/v0.1.11/packaging/windows/README.md) and [macOS](https://github.com/reclan/ContainerViewer/blob/v0.1.11/packaging/macos/README.md) instructions. On Linux, use Rust 1.95 or later and a system linker. Run these commands in the repository root.
+See the [Windows](https://github.com/reclan/ContainerViewer/blob/v0.1.12/packaging/windows/README.md) and [macOS](https://github.com/reclan/ContainerViewer/blob/v0.1.12/packaging/macos/README.md) instructions. On Linux, use Rust 1.95 or later and a system linker. Run these commands in the repository root.
 
 ```sh
 cargo test --locked

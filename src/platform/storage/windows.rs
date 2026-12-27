@@ -22,7 +22,8 @@ pub(super) struct Storage;
 
 impl StorageProvider for Storage {
     fn create_log(&self, path: &Path) -> io::Result<File> {
-        private::file(path, 0, 0, 0)
+        // A failed ACL check must be able to discard the empty file by handle.
+        private::file(path, DELETE, 0, 0)
     }
 
     fn create_archive(&self, path: &Path) -> io::Result<File> {

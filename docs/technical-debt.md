@@ -2,14 +2,16 @@
 
 [Русский](technical-debt.ru.md) · [Platform adapters](providers.md)
 
-## Open · Windows x64 · Low
+## Closed in 0.1.12
 
-| Area | Issue | How to verify a fix |
-| --- | --- | --- |
-| [Installer](../packaging/windows/installer.nsi) | An interrupted first install can leave files behind before the installer registers the directory. A retry then rejects the nonempty directory. | Interrupt extraction and retry in the same directory. Check that setup restores its own files and leaves unrelated files alone. |
-| [WSL discovery](../src/docker/provider/windows.rs) and [contexts](../src/docker/context.rs) | If WSL discovery fails, the list may show only Windows contexts. If `docker.exe` is missing, a context error can hide the Ctrl+K hint. | Test each failure separately. Keep available connections visible and explain how to select one. |
-| [Exec](../src/desktop/windows.rs) | If the app starts with redirected streams, Exec may inherit them. | Launch from Start and again with stdin, stdout and stderr redirected. Verify interactive input and output in a separate terminal with `docker exec -it`. |
-| [Export permissions](../src/platform/storage/windows/private.rs) | If the filesystem cannot enforce the required permissions, a failed access check can leave an empty file that blocks a retry at the same path. No data is written. | Simulate an ACL check failure. Delete the newly created file by handle when possible, or warn the user that the file remains. |
+- [Setup](../packaging/windows/installer.nsi) can resume an interrupted Windows installation in the same folder. A failure before extraction still allows a different empty folder.
+- [Connection discovery](../src/docker/provider/windows.rs) keeps available connections visible if Windows or WSL discovery fails. The error includes the Ctrl+K shortcut.
+- [Exec](../src/desktop/windows.rs) opens a Windows console with its own input and output, even when the app starts with redirected streams.
+- [Exports](../src/platform/storage/windows/private.rs) remove the new file by handle if the permissions check fails. If removal fails, the error identifies the leftover file.
+- [Preferences](../src/settings.rs) combine rapid edits, write in the background and flush the last change on exit. A failed write leaves the previous file intact.
+- [Docker contexts](../src/docker/context.rs) retry endpoint discovery after a temporary failure. The delay grows from 5 seconds to at most one minute.
+- [Combined logs](../src/logs/tails.rs) use up to four workers. Each takes the next container as soon as it finishes. The result keeps its original order and size limits.
+- [Build logs](../src/logs.rs) compare plain text in the background and send only changes to the UI.
 
 ## Closed on review · Low
 

@@ -1,4 +1,5 @@
 //! Docker is always invoked directly, preserving the configured CLI context and credentials.
+use super::context::read_cancelled;
 use crate::process::{Chunk, Job};
 use anyhow::{Context, Result, bail, ensure};
 use chrono::{DateTime, SecondsFormat};
@@ -121,6 +122,12 @@ pub(super) fn run(args: &[&str], seconds: u64) -> Result<Output> {
     run_cancellable(args, seconds, || false)
 }
 
+// Only opt in for reads. In particular, do not interrupt mutations or
+// shared CLI discovery on behalf of a viewer that has since navigated away.
+pub(super) fn read(args: &[&str], seconds: u64) -> Result<Output> {
+    run_cancellable(args, seconds, read_cancelled)
+}
+
 pub(super) fn run_cancellable(
     args: &[&str],
     seconds: u64,
@@ -152,21 +159,37 @@ pub(super) fn run_with_stdin(args: &[&str], seconds: u64, input: std::fs::File) 
 pub(super) fn inspect_many(kind: &str, ids: &[&str]) -> Result<Vec<Value>> {
     let mut objects = Vec::new();
     for batch in ids.chunks(100) {
+        ensure!(!read_cancelled(), "Docker request cancelled");
         let mut args = vec![kind, "inspect", "--"];
         args.extend_from_slice(batch);
-        let output = execute(super::command()?, &args, 30, true, Stdio::null(), || false)?;
+        let output = execute(
+            super::command()?,
+            &args,
+            30,
+            true,
+            Stdio::null(),
+            read_cancelled,
+        )?;
         objects.extend(serde_json::from_str::<Vec<Value>>(&output.stdout)?);
     }
     Ok(objects)
 }
 
 pub(super) fn json(args: &[&str], timeout: u64) -> Result<Value> {
-    serde_json::from_str(&run(args, timeout)?.stdout)
+    parse_json(run(args, timeout)?)
+}
+
+pub(super) fn read_json(args: &[&str], timeout: u64) -> Result<Value> {
+    parse_json(read(args, timeout)?)
+}
+
+fn parse_json(output: Output) -> Result<Value> {
+    serde_json::from_str(&output.stdout)
         .context("Unexpected Docker output. Check your Docker CLI version")
 }
 
 pub(super) fn rows(args: &[&str], timeout: u64) -> Result<Vec<Value>> {
-    run(args, timeout)?
+    read(args, timeout)?
         .stdout
         .lines()
         .filter(|s| !s.trim().is_empty())

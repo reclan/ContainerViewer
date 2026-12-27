@@ -2,7 +2,7 @@
 //! surface in physical pixels and let Slint lay out and draw at the new DPI.
 mod shortcuts;
 
-use crate::{AppWindow, View, persist};
+use crate::{AppWindow, View};
 use slint::{
     ComponentHandle, Window,
     platform::WindowEvent as SlintEvent,
@@ -130,7 +130,7 @@ pub fn install(ui: &AppWindow, saved: i32) {
         if view.get_zoom() != percent {
             view.set_zoom(percent);
             controller.apply(&ui, percent);
-            persist(&ui);
+            view.invoke_persist();
             view.set_zoom_feedback(view.get_dialog().is_empty());
             let weak = ui.as_weak();
             feedback.start(
