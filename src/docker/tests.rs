@@ -49,6 +49,19 @@ fn container_metadata_and_bindings() {
 }
 
 #[test]
+fn only_explicit_none_disables_container_logging() {
+    for (driver, disabled) in [("none", true), ("local", false), ("loki", false)] {
+        let row = json!({"HostConfig": {"LogConfig": {"Type": driver}}});
+        let app = container(&row, "Up");
+        assert_eq!(app.log_driver, driver);
+        assert_eq!(app.logging_disabled(), disabled, "{driver}");
+    }
+    let app = container(&json!({}), "Up");
+    assert!(app.log_driver.is_empty());
+    assert!(!app.logging_disabled());
+}
+
+#[test]
 fn exposed_ports_are_not_host_bindings() {
     let c = container(
         &json!({

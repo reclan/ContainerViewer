@@ -214,14 +214,7 @@ pub fn init(ui: &AppWindow) {
             return;
         }
         let mut items: Vec<_> = logs.get_next_sources().iter().collect();
-        let all = items.iter().all(|c| c.selected);
-        for source in &mut items {
-            if id.is_empty() {
-                source.selected = !all;
-            } else if source.id == id {
-                source.selected = !source.selected;
-            }
-        }
+        toggle_source(&mut items, &id);
         logs.set_next_sources(Rc::new(VecModel::from(items)).into());
         logs.set_tracking(true);
         logs.invoke_fetch(false);
@@ -354,6 +347,21 @@ pub fn refresh(ui: &AppWindow, containers: &[docker::Container], only_id: &str, 
     logs.invoke_fetch(changed);
 }
 
+fn all_available_selected(sources: &[LogSource]) -> bool {
+    sources.iter().all(|s| s.disabled || s.selected)
+}
+
+fn toggle_source(sources: &mut [LogSource], id: &str) {
+    let select_all = !all_available_selected(sources);
+    for source in sources.iter_mut().filter(|s| !s.disabled) {
+        if id.is_empty() {
+            source.selected = select_all;
+        } else if source.id == id {
+            source.selected = !source.selected;
+        }
+    }
+}
+
 fn poll_sources(
     containers: &[docker::Container],
     only_id: &str,
@@ -368,7 +376,7 @@ fn poll_sources(
         return None;
     }
     let previous: Vec<_> = previous.iter().collect();
-    let all = changed || previous.iter().all(|c| c.selected);
+    let all = changed || all_available_selected(&previous);
     let mut selected = HashSet::new();
     if !all {
         selected.extend(
@@ -388,7 +396,8 @@ fn poll_sources(
         .map(|c| LogSource {
             name: c.name.as_str().into(),
             id: c.id.as_str().into(),
-            selected: all || selected.contains(c.id.as_str()),
+            disabled: c.logging_disabled(),
+            selected: !c.logging_disabled() && (all || selected.contains(c.id.as_str())),
         })
         .collect();
     Some(sources)
@@ -402,6 +411,12 @@ pub fn deactivate(ui: &AppWindow) {
         logs.set_build(false);
         logs.set_global_tools(false);
         logs.invoke_fetch(true);
+        // The next inventory can be slow or fail. Never describe a new page
+        // using a single container's driver or the previous source selection.
+        set_sources(&logs, Vec::new());
+        logs.set_paused(false);
+        logs.set_query(Default::default());
+        logs.set_stream_index(0);
     }
 }
 
@@ -421,9 +436,16 @@ pub fn clear(logs: &LogState<'_>) {
 
 fn set_sources(logs: &LogState<'_>, sources: Vec<LogSource>) {
     let selected: Vec<_> = sources.iter().filter(|s| s.selected).collect();
+    let available = sources.iter().filter(|s| !s.disabled).count();
+    if available == 0 && !sources.is_empty() && logs.get_finding() {
+        logs.invoke_close_find();
+    }
+    logs.set_available_count(available as i32);
     logs.set_selection_count(selected.len() as i32);
     logs.set_selection_label(match selected.len() {
         n if n == sources.len() => "All containers".into(),
+        0 if available == 0 => "Logging off".into(),
+        n if n == available => "All available".into(),
         0 => "Select containers".into(),
         1 => selected[0].name.clone(),
         n => format!("{n} containers").into(),
@@ -759,17 +781,84 @@ mod tests {
     }
 
     #[test]
+    fn disabled_sources_stay_visible_but_cannot_be_selected() {
+        let inventory =
+            [("api", "local"), ("db", "none"), ("worker", "loki")].map(|(name, driver)| {
+                docker::Container {
+                    id: name.into(),
+                    name: name.into(),
+                    log_driver: driver.into(),
+                    ..Default::default()
+                }
+            });
+        let poll = |count, previous| {
+            poll_sources(
+                &inventory[..count],
+                "",
+                ModelRc::new(VecModel::from(previous)),
+                false,
+                false,
+                Refresh::Periodic,
+            )
+            .unwrap()
+        };
+        let mut sources = poll(2, Vec::<LogSource>::new());
+        assert!(sources[0].selected);
+        assert!(sources[1].disabled && !sources[1].selected);
+        toggle_source(&mut sources, "db");
+        assert!(!sources[1].selected);
+
+        // With all readable sources selected, new containers join the feed.
+        assert!(poll(3, sources.clone())[2].selected);
+        toggle_source(&mut sources, "");
+        assert!(!sources.iter().any(|s| s.selected));
+        let mut sources = poll(3, sources);
+        assert!(!sources.iter().any(|s| s.selected));
+        toggle_source(&mut sources, "");
+        assert!(sources[0].selected && !sources[1].selected && sources[2].selected);
+        toggle_source(&mut sources, "api");
+        let refreshed = poll(3, sources);
+        assert!(!refreshed[0].selected && !refreshed[1].selected && refreshed[2].selected);
+    }
+
+    #[test]
+    fn disabled_container_has_no_log_requests_in_either_view() {
+        let db = docker::Container {
+            id: "db".into(),
+            log_driver: "none".into(),
+            ..Default::default()
+        };
+        for id in ["db", ""] {
+            let mut sources = poll_sources(
+                std::slice::from_ref(&db),
+                id,
+                ModelRc::default(),
+                true,
+                false,
+                Refresh::Navigate,
+            )
+            .unwrap();
+            assert_eq!(sources.len(), 1);
+            assert!(sources[0].disabled && !sources[0].selected);
+            toggle_source(&mut sources, "");
+            assert!(!sources[0].selected);
+        }
+    }
+
+    #[test]
     fn polls_wait_for_search_then_resume_with_selected_ids_and_current_names() {
         let sources = ModelRc::new(VecModel::from(vec![
             LogSource {
                 id: "1".into(),
                 name: "old".into(),
                 selected: true,
+                disabled: false,
             },
             LogSource {
                 id: "2".into(),
                 name: "db".into(),
                 selected: false,
+                disabled: false,
             },
         ]));
         let inventory =
@@ -851,6 +940,7 @@ mod tests {
             id: id.into(),
             name: name.into(),
             selected,
+            disabled: false,
         };
         let requests = Requests::default();
         for id in ["a", "b"] {

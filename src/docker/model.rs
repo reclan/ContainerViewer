@@ -31,6 +31,7 @@ pub struct Container {
     pub exit_code: Option<i64>,
     pub status: String,
     pub health: String,
+    pub log_driver: String,
     pub created: String,
     pub started: String,
     pub project: String,
@@ -49,6 +50,10 @@ pub struct Port {
 }
 
 impl Container {
+    pub fn logging_disabled(&self) -> bool {
+        self.log_driver == "none"
+    }
+
     pub fn published_tcp(&self) -> Option<&Port> {
         self.ports
             .iter()

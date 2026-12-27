@@ -171,6 +171,7 @@ fn container(c: &Value, status: &str) -> Container {
         exit_code: c["State"]["ExitCode"].as_i64(),
         status: status.to_owned(),
         health: c["State"]["Health"].text("Status"),
+        log_driver: c["HostConfig"]["LogConfig"].text("Type"),
         created: iso(c.s("Created")),
         started: iso(c["State"].s("StartedAt")),
         project: config["Labels"].text("com.docker.compose.project"),
