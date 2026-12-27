@@ -10,6 +10,7 @@ pub struct Info {
     pub cgroup_version: String,
     pub name: String,
     pub os: String,
+    pub os_type: String,
     pub arch: String,
     pub cpus: usize,
     pub memory: u64,

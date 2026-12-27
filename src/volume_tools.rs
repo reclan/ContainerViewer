@@ -2,12 +2,13 @@
 //! The destination archive is opened by this process, never mounted into Docker.
 use crate::docker;
 use anyhow::{Context, Result, anyhow, bail, ensure};
-use container_viewer::process::{Chunk, Job};
+use container_viewer::{
+    platform::storage,
+    process::{Chunk, Job},
+};
 use serde_json::Value;
 use std::{
-    fs::{self, File, OpenOptions},
-    io::{Read, Write},
-    os::unix::fs::{MetadataExt, OpenOptionsExt},
+    io::Write,
     path::Path,
     process::{Command, Stdio},
     time::Duration,
@@ -20,7 +21,7 @@ const COPY_TIMEOUT: Duration = Duration::from_secs(3600);
 
 fn nonce() -> Result<String> {
     let mut bytes = [0u8; 16];
-    File::open("/dev/urandom")?.read_exact(&mut bytes)?;
+    getrandom::fill(&mut bytes)?;
     Ok(format!("{:032x}", u128::from_le_bytes(bytes)))
 }
 
@@ -258,11 +259,9 @@ pub fn export(name: &str, path: &Path) -> Result<()> {
     let token = nonce()?;
     let mut cmd = helper(docker::command()?, name, None, &token)?;
     let source = docker::inspect("volume", name)?;
-    let file = OpenOptions::new()
-        .write(true)
-        .create_new(true)
-        .mode(0o600)
-        .open(path)
+    let storage = storage::provider();
+    let file = storage
+        .create_archive(path)
         .context("Choose a new, writable archive path")?;
     let result = (|| -> Result<()> {
         cmd.stdout(file.try_clone()?);
@@ -280,11 +279,9 @@ pub fn export(name: &str, path: &Path) -> Result<()> {
         );
         Ok(())
     })();
-    if result.is_err()
-        && let (Ok(opened), Ok(current)) = (file.metadata(), path.symlink_metadata())
-        && (opened.dev(), opened.ino()) == (current.dev(), current.ino())
-    {
-        fs::remove_file(path)
+    if result.is_err() {
+        storage
+            .discard_archive(&file, path)
             .context("Export failed and the incomplete archive could not be removed")?;
     }
     result
@@ -381,23 +378,28 @@ mod tests {
 
     #[test]
     fn start_signal_requires_positive_verification() {
-        let mut mock = Command::new("/bin/sh");
+        const CHILD: &str = "CONTAINER_VIEWER_COPY_TEST";
+        if std::env::var_os(CHILD).is_some() {
+            eprintln!("viewer-ready");
+            let mut token = String::new();
+            std::io::stdin().read_line(&mut token).unwrap();
+            assert_eq!(token, "start\n");
+            return;
+        }
+        let mut mock = Command::new(std::env::current_exe().unwrap());
         mock.args([
-            "-c",
-            "echo viewer-ready >&2; read -r token && [ \"$token\" = start ]",
-        ]);
+            "--exact",
+            "volume_tools::tests::start_signal_requires_positive_verification",
+            "--nocapture",
+        ])
+        .env(CHILD, "1")
+        .stdout(Stdio::null());
         execute(&mut mock, Some(&|| Ok(())), COPY_TIMEOUT).unwrap();
         let error =
             execute(&mut mock, Some(&|| bail!("lost ownership")), COPY_TIMEOUT).unwrap_err();
         assert_eq!(error.to_string(), "lost ownership");
-        assert!(
-            execute(
-                &mut Command::new("/bin/true"),
-                Some(&|| Ok(())),
-                COPY_TIMEOUT
-            )
-            .is_err()
-        );
+        // A successful exit without the readiness signal is still an error.
+        assert!(execute(mock.arg("--list"), Some(&|| Ok(())), COPY_TIMEOUT).is_err());
     }
 
     #[test]
@@ -412,6 +414,7 @@ mod tests {
     }
 
     #[test]
+    #[cfg(unix)]
     fn closed_startup_pipe_fails_without_authorizing_the_copy() {
         let mut mock = Command::new("/bin/sh");
         mock.args(["-c", "echo failed >&2; exec 2>&-; exec sleep 5"]);
@@ -427,6 +430,7 @@ mod tests {
     }
 
     #[test]
+    #[cfg(unix)]
     fn inherited_stderr_cannot_keep_copy_open_past_deadline() {
         let mut mock = Command::new("/bin/sh");
         mock.args([
@@ -454,6 +458,7 @@ mod tests {
     }
 
     #[test]
+    #[cfg(unix)]
     fn timed_out_copy_invokes_daemon_cleanup() {
         let mut mock = Command::new("/bin/sh");
         mock.args([

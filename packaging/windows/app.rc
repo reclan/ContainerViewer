@@ -1,0 +1,28 @@
+// Compiled by build.rs from the package root. Cargo provides both versions.
+1 ICON "packaging/windows/container-viewer.ico"
+1 24 "packaging/windows/app.manifest"
+
+1 VERSIONINFO
+ FILEVERSION @NUMERIC@
+ PRODUCTVERSION @NUMERIC@
+ FILEOS 0x40004
+ FILETYPE 1
+BEGIN
+    BLOCK "StringFileInfo"
+    BEGIN
+        BLOCK "040904B0"
+        BEGIN
+            VALUE "CompanyName", "ContainerViewer contributors"
+            VALUE "FileDescription", "ContainerViewer"
+            VALUE "FileVersion", "@VERSION@"
+            VALUE "InternalName", "container-viewer"
+            VALUE "OriginalFilename", "container-viewer.exe"
+            VALUE "ProductName", "ContainerViewer"
+            VALUE "ProductVersion", "@VERSION@"
+        END
+    END
+    BLOCK "VarFileInfo"
+    BEGIN
+        VALUE "Translation", 0x0409, 1200
+    END
+END
