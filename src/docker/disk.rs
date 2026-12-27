@@ -13,22 +13,40 @@ use std::{
 // A full refresh may run every second. The sidebar only needs a periodic count,
 // while the volume table always lists the current inventory.
 pub(super) type VolumeCount = Mutex<Option<(Instant, Option<usize>)>>;
+const COUNT_TTL: Duration = Duration::from_secs(15);
 
 pub(super) fn volume_count() -> Option<usize> {
+    let session = super::snapshot();
+    let cached = *session
+        .volume_count()
+        .lock()
+        .unwrap_or_else(|e| e.into_inner());
+    if let Some((when, count)) = cached
+        && when.elapsed() < COUNT_TTL
+    {
+        return count;
+    }
+    let started = Instant::now();
+    let count = run(&["volume", "ls", "--quiet"], 5)
+        .ok()
+        .map(|list| list.stdout.lines().filter(|s| !s.is_empty()).count());
+    publish_count(started, count)
+}
+
+// Queries run without the cache lock. Keep the newest successful count
+// when two requests overlap, even if the sidebar query times out.
+fn publish_count(started: Instant, count: Option<usize>) -> Option<usize> {
     let session = super::snapshot();
     let mut cache = session
         .volume_count()
         .lock()
         .unwrap_or_else(|e| e.into_inner());
-    if let Some((when, count)) = *cache
-        && when.elapsed() < Duration::from_secs(15)
+    if let Some((when, Some(previous))) = *cache
+        && (when > started || (count.is_none() && when.elapsed() < COUNT_TTL))
     {
-        return count;
+        return Some(previous);
     }
-    let count = run(&["volume", "ls", "--quiet"], 5)
-        .ok()
-        .map(|list| list.stdout.lines().filter(|s| !s.is_empty()).count());
-    *cache = Some((Instant::now(), count));
+    *cache = Some((started, count));
     count
 }
 
@@ -50,7 +68,7 @@ fn details() -> Result<Value> {
 }
 
 pub fn volumes() -> Result<Vec<Volume>> {
-    super::snapshot().run(|| read_inventory(true))
+    super::snapshot().run(|| read_inventory(true, |_| {}))
 }
 
 pub(super) fn volume_metadata(row: &Value) -> Volume {
@@ -111,16 +129,20 @@ pub fn volume_usage() -> Result<VolumeUsage> {
 /// Fetch the table and exact mount owners without waiting for system df.
 /// The removal path still checks a fresh inventory including the disk report.
 pub fn volume_inventory() -> Result<Vec<Volume>> {
-    super::snapshot().run(|| read_inventory(false))
+    volume_inventory_with_preview(|_| {})
 }
 
-fn read_inventory(with_usage: bool) -> Result<Vec<Volume>> {
+/// Publish inspected metadata if container inspections are still pending. Usage
+/// remains unknown in the preview, so no volume is eligible for bulk deletion.
+pub fn volume_inventory_with_preview(preview: impl FnOnce(&[Volume])) -> Result<Vec<Volume>> {
+    super::snapshot().run(|| read_inventory(false, preview))
+}
+
+fn read_inventory(with_usage: bool, preview: impl FnOnce(&[Volume])) -> Result<Vec<Volume>> {
+    let started = Instant::now();
     let inventory = run(&["volume", "ls", "--quiet"], 30)?;
     let names: Vec<_> = inventory.stdout.lines().filter(|s| !s.is_empty()).collect();
-    *super::snapshot()
-        .volume_count()
-        .lock()
-        .unwrap_or_else(|e| e.into_inner()) = Some((Instant::now(), Some(names.len())));
+    publish_count(started, Some(names.len()));
     if names.is_empty() {
         return Ok(Vec::new());
     }
@@ -129,12 +151,18 @@ fn read_inventory(with_usage: bool) -> Result<Vec<Volume>> {
     } else {
         VolumeUsage::default()
     };
+    let inspect_volumes = || -> Result<Vec<Volume>> {
+        Ok(inspect_many("volume", &names)?
+            .iter()
+            .map(volume_metadata)
+            .collect())
+    };
     let owners = || super::containers().ok().map(mount_owners);
-    let (volumes, owners) = if with_usage {
-        let volumes = inspect_many("volume", &names)?;
+    let (mut volumes, owners) = if with_usage {
+        let volumes = inspect_volumes()?;
         let unused = volumes
             .iter()
-            .all(|v| usage.0.get(v.s("Name")).is_some_and(|v| v.links == Some(0)));
+            .all(|v| usage.0.get(&v.name).is_some_and(|v| v.links == Some(0)));
         (
             volumes,
             if unused {
@@ -147,31 +175,26 @@ fn read_inventory(with_usage: bool) -> Result<Vec<Volume>> {
         let session = super::snapshot();
         std::thread::scope(|scope| -> Result<_> {
             let task = scope.spawn(move || session.run(owners));
-            Ok((
-                inspect_many("volume", &names)?,
-                task.join().unwrap_or_default(),
-            ))
+            let volumes = inspect_volumes()?;
+            if !task.is_finished() {
+                preview(&volumes);
+            }
+            Ok((volumes, task.join().unwrap_or_default()))
         })?
     };
-    let mut volumes: Vec<_> = volumes
-        .iter()
-        .map(|row| {
-            let mounts = owners.as_ref().and_then(|map| map.get(row.s("Name")));
-            Volume {
-                links: owners.as_ref().map(|_| mounts.map_or(0, BTreeSet::len)),
-                mounted_by: mounts
-                    .map(|names| {
-                        names
-                            .iter()
-                            .map(String::as_str)
-                            .collect::<Vec<_>>()
-                            .join(", ")
-                    })
-                    .unwrap_or_default(),
-                ..volume_metadata(row)
+    if let Some(owners) = owners {
+        for volume in &mut volumes {
+            let mounts = owners.get(&volume.name);
+            volume.links = Some(mounts.map_or(0, BTreeSet::len));
+            if let Some(mounts) = mounts {
+                volume.mounted_by = mounts
+                    .iter()
+                    .map(String::as_str)
+                    .collect::<Vec<_>>()
+                    .join(", ");
             }
-        })
-        .collect();
+        }
+    }
     usage.apply(&mut volumes);
     Ok(volumes)
 }

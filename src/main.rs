@@ -110,7 +110,7 @@ fn measure(ui: &AppWindow, state: &State) {
             Ok(items) => {
                 data.stats_error.clear();
                 data.stats = items.into_iter().map(|s| (s.id.clone(), s)).collect();
-                data.metrics(ui);
+                data.metrics(ui, true);
             }
             Err(e) => {
                 data.stats_error = e.to_string();
@@ -297,7 +297,117 @@ fn scan_volumes(ui: &AppWindow, state: &State) {
     });
 }
 
-fn refresh(ui: &AppWindow, state: &State, force: bool) {
+#[derive(Clone, Copy, PartialEq, Eq)]
+enum Refresh {
+    Periodic,
+    Navigate,
+    Reload,
+}
+
+// The engine summary is shared across pages. A slow info call must neither
+// hold up a table nor compete with more info calls during fast navigation.
+fn refresh_engine(ui: &AppWindow, state: &State, reason: Refresh) {
+    if !state.borrow_mut().request_engine(reason) {
+        return;
+    }
+    let revision = state.borrow().request;
+    let state = state.clone();
+    work(
+        ui,
+        || {
+            let info = docker::info();
+            let host = info.as_ref().ok().and_then(telemetry::sample);
+            (info, host)
+        },
+        move |ui, (engine, host)| {
+            let view = ui.global::<View>();
+            let mut data = state.borrow_mut();
+            if data.engine_request.take() != Some(revision) {
+                drop(data);
+                refresh_engine(ui, &state, Refresh::Periodic);
+                return;
+            }
+            host_usage(&view, host);
+            match engine {
+                Ok(mut info) => {
+                    let links_changed = docker::local_endpoint(&data.engine.endpoint)
+                        != docker::local_endpoint(&info.endpoint);
+                    let capacity_changed =
+                        (data.engine.cpus, data.engine.memory) != (info.cpus, info.memory);
+                    if view.get_page() == 3
+                        && !view.get_loading()
+                        && view.get_inventory_error().is_empty()
+                    {
+                        // The current table is more precise than the cached sidebar count.
+                        info.volume_count = Some(data.volumes.len());
+                    }
+                    view.set_online(1);
+                    view.set_engine_error("".into());
+                    engine_status(&view, &info);
+                    if !matches!(view.get_page(), 0 | 2) {
+                        view.set_summary(
+                            format!(
+                                "{} containers ({} running)",
+                                info.running + info.paused + info.stopped,
+                                info.running
+                            )
+                            .into(),
+                        );
+                    }
+                    data.engine = info;
+                    if capacity_changed && view.get_metrics().row_count() > 0 {
+                        data.metrics(ui, false);
+                    }
+                    if links_changed && view.get_page() == 0 && !data.containers.is_empty() {
+                        data.render(ui);
+                    }
+                }
+                Err(e) => {
+                    view.set_online(0);
+                    view.set_engine_error(e.to_string().into());
+                    view.set_engine("Unavailable".into());
+                    view.set_runtime("Offline".into());
+                    view.set_version("".into());
+                }
+            }
+        },
+    );
+}
+
+// Only preview a cold table. On refresh keep the existing, verified rows and
+// selection until the new inventory is complete. Deletion stays gated by loading.
+fn volume_preview(
+    ui: &AppWindow,
+    state: &State,
+    revision: u64,
+) -> async_channel::Sender<Vec<docker::Volume>> {
+    let (sender, receiver) = async_channel::bounded(1);
+    let weak = ui.as_weak();
+    let generation = ui.global::<View>().get_generation();
+    let state = state.clone();
+    slint::spawn_local(async move {
+        let Ok(volumes) = receiver.recv().await else {
+            return;
+        };
+        let Some(ui) = weak.upgrade() else { return };
+        let view = ui.global::<View>();
+        let mut data = state.borrow_mut();
+        if generation == view.get_generation()
+            && data.request == revision
+            && view.get_page() == 3
+            && view.get_loading()
+        {
+            data.volumes = volumes;
+            data.volume_preview = true;
+            data.render(&ui);
+        }
+    })
+    .expect("Slint event loop is unavailable");
+    sender
+}
+
+fn refresh(ui: &AppWindow, state: &State, reason: Refresh) {
+    let force = reason != Refresh::Periodic;
     let view = ui.global::<View>();
     if view.get_loading() && !force {
         return;
@@ -306,82 +416,45 @@ fn refresh(ui: &AppWindow, state: &State, force: bool) {
     if page == 5 {
         disk::refresh(ui);
     }
-    // For container pages, establish lifetimes before requesting their sample.
-    let inventory = matches!(page, 0 | 2);
-    if !inventory {
-        measure(ui, state);
-    }
     if page == 3 && !force && state.borrow().volume_scan.is_some() {
+        measure(ui, state);
         return;
     }
     let revision = {
         let mut data = state.borrow_mut();
+        // A forced refresh can supersede a preview before its owner scan ends.
+        data.volume_preview = false;
         data.request += 1;
         data.request
     };
+    refresh_engine(ui, state, reason);
     let state = state.clone();
     view.set_loading(true);
+    let preview = (page == 3 && state.borrow().volumes.is_empty())
+        .then(|| volume_preview(ui, &state, revision));
     work(
         ui,
-        move || {
-            let status = || {
-                let info = docker::info();
-                let host = info.as_ref().ok().and_then(telemetry::sample);
-                (info, host)
-            };
-            let list = || match page {
-                0 | 2 => docker::containers().map(PageData::Containers),
-                1 => docker::images().map(PageData::Images),
-                3 => docker::volume_inventory().map(PageData::Volumes),
-                4 => docker::builds().map(PageData::Builds),
-                _ => Ok(PageData::Disk),
-            };
-            // The sidebar status and resource table are independent. Use
-            // the same Docker context for both even across a context switch.
-            let ((info, host), data) = if matches!(page, 1 | 3 | 4) {
-                let session = docker::snapshot();
-                std::thread::scope(|scope| {
-                    let task = scope.spawn(move || session.run(status));
-                    let data = list();
-                    (task.join().expect("engine status worker"), data)
-                })
-            } else {
-                (status(), list())
-            };
-            (info, host, data)
+        move || match page {
+            0 | 2 => docker::containers().map(PageData::Containers),
+            1 => docker::images().map(PageData::Images),
+            3 => match preview {
+                Some(sender) => docker::volume_inventory_with_preview(move |volumes| {
+                    let _ = sender.try_send(volumes.to_vec());
+                }),
+                None => docker::volume_inventory(),
+            }
+            .map(PageData::Volumes),
+            4 => docker::builds().map(PageData::Builds),
+            _ => Ok(PageData::Disk),
         },
-        move |ui, (engine, host, result)| {
+        move |ui, result| {
             let view = ui.global::<View>();
             let mut data = state.borrow_mut();
             if data.request != revision || page != view.get_page() {
                 return;
             }
             view.set_loading(false);
-            host_usage(&view, host);
-            view.set_online(if engine.is_ok() { 1 } else { 0 });
             let mut error = String::new();
-            match engine {
-                Ok(info) => {
-                    engine_status(&view, &info);
-                    data.engine = info;
-                }
-                Err(e) => {
-                    error = e.to_string();
-                    view.set_engine("Unavailable".into());
-                    view.set_runtime("Offline".into());
-                    view.set_version("".into());
-                }
-            }
-            if view.get_page() != 0 && view.get_online() == 1 {
-                view.set_summary(
-                    format!(
-                        "{} containers ({} running)",
-                        data.engine.running + data.engine.paused + data.engine.stopped,
-                        data.engine.running
-                    )
-                    .into(),
-                );
-            }
             let previous_lifetimes = stats::revision();
             let refresh_builds = page == 4 && result.is_ok();
             let refresh_sizes = page == 3 && result.is_ok();
@@ -439,23 +512,25 @@ fn refresh(ui: &AppWindow, state: &State, force: bool) {
                     error = e.to_string();
                 }
             }
-            view.set_error(error.into());
+            view.set_inventory_error(error.into());
             if !refresh_builds {
                 data.render(ui);
             }
             if stats::revision() != previous_lifetimes && page == 0 && view.get_tab() == "Stats" {
                 stats::select(ui);
             }
-            let initial =
-                if page == 0 && !data.initial_inspector_shown && view.get_error().is_empty() {
-                    data.initial_inspector_shown = true;
-                    if view.get_build_count().is_empty() {
-                        sidebar_counts(ui);
-                    }
-                    view.get_rows().iter().find(|r| r.running && !r.group)
-                } else {
-                    None
-                };
+            let initial = if page == 0
+                && !data.initial_inspector_shown
+                && view.get_inventory_error().is_empty()
+            {
+                data.initial_inspector_shown = true;
+                if view.get_build_count().is_empty() {
+                    sidebar_counts(ui);
+                }
+                view.get_rows().iter().find(|r| r.running && !r.group)
+            } else {
+                None
+            };
             drop(data);
             if refresh_sizes {
                 scan_volumes(ui, &state);
@@ -463,9 +538,9 @@ fn refresh(ui: &AppWindow, state: &State, force: bool) {
             if refresh_builds {
                 builds::inventory(ui, &state, force);
             }
-            if inventory {
-                measure(ui, &state);
-            }
+            // Give the list priority over docker stats. For container pages
+            // this also establishes lifetimes before requesting their sample.
+            measure(ui, &state);
             if let Some(first) = initial {
                 operations::handle(ui, &state, "Logs", first.key.as_str());
             }
@@ -474,13 +549,23 @@ fn refresh(ui: &AppWindow, state: &State, force: bool) {
 }
 
 fn navigate(ui: &AppWindow, state: &State, page: i32) {
+    set_page(ui, state, page);
+    refresh(ui, state, Refresh::Navigate);
+}
+
+fn set_page(ui: &AppWindow, state: &State, page: i32) {
     let view = ui.global::<View>();
     ui.global::<DiskState>().set_stage(0);
     operations::close_detail(ui);
     if view.get_page() == 4 {
         state.borrow_mut().workspace.leave(ui);
     }
-    view.set_error("".into());
+    if state.borrow().volume_preview {
+        let mut data = state.borrow_mut();
+        data.volumes.clear();
+        data.volume_preview = false;
+    }
+    view.set_inventory_error("".into());
     view.set_query("".into());
     view.set_filter(0);
     view.set_sort_column(-1);
@@ -488,7 +573,6 @@ fn navigate(ui: &AppWindow, state: &State, page: i32) {
     page_config(&view);
     state.borrow_mut().selected.clear();
     state.borrow_mut().render(ui);
-    refresh(ui, state, true);
 }
 
 fn main() -> anyhow::Result<()> {
@@ -550,7 +634,7 @@ fn main() -> anyhow::Result<()> {
     listen!(on_refresh, |win, data| {
         let v = win.global::<View>();
         if !v.get_loading() {
-            refresh(&win, &data, true);
+            refresh(&win, &data, Refresh::Reload);
         }
     });
     listen!(on_submit, |win, data| operations::submit(&win, &data));
@@ -584,7 +668,7 @@ fn main() -> anyhow::Result<()> {
         if interval > 0 && tick >= if slow { interval.max(30) } else { interval } {
             tick = 0;
             if view.get_dialog().is_empty() && !view.get_busy() {
-                refresh(&ui, &snapshot, false);
+                refresh(&ui, &snapshot, Refresh::Periodic);
             }
         }
     });

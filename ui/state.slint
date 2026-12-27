@@ -45,7 +45,9 @@ export global View {
     in-out property <bool> can-stop;
     in-out property <bool> can-restart;
     in-out property <string> last-sync;
-    in-out property <string> error;
+    in-out property <string> inventory-error;
+    in-out property <string> engine-error;
+    out property <string> error: inventory-error != "" ? inventory-error : engine-error;
     in-out property <bool> loading;
     in-out property <bool> grouped: true;
     in-out property <int> interval: 5;

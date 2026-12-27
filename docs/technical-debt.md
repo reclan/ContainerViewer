@@ -18,3 +18,5 @@
 - CLI tests check that the fake `docker` is executable before making any calls. On macOS this prevents fallback to a real Docker installation.
 - Containers reuses unchanged port labels so identical rows no longer trigger a redraw on each refresh.
 - Volumes updates sizes when the disk report succeeds even if Docker cannot read the engine status.
+- After Docker reconnects, the first successful container list starts loading logs and sidebar counts even if the engine status is still updating.
+- Volumes skips the preview when the mount check finishes first. A failed sidebar request keeps the last valid volume count until it expires. CPU and memory tooltips no longer show zero capacity while Docker is connecting.

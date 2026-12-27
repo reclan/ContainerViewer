@@ -1,7 +1,7 @@
 use crate::{
-    AppWindow, State, View, details, docker, logs, navigate, notice, persist, refresh,
+    AppWindow, Refresh, State, View, details, docker, logs, notice, persist, refresh,
     resources::{bytes, image_ref, model, short, strings},
-    work,
+    set_page, work,
 };
 use anyhow::{Context, Result, ensure};
 use slint::{ComponentHandle, Model};
@@ -642,10 +642,9 @@ fn run(
         match result {
             Ok(message) => {
                 if owns_dialog && kind == "run" {
-                    navigate(ui, &state, 0)
-                } else {
-                    refresh(ui, &state, true)
+                    set_page(ui, &state, 0);
                 }
+                refresh(ui, &state, Refresh::Reload);
                 notice(ui, &message, false);
             }
             Err(e) => {
@@ -654,7 +653,7 @@ fn run(
                 } else {
                     notice(ui, &format!("{e:#}"), true);
                 }
-                refresh(ui, &state, true);
+                refresh(ui, &state, Refresh::Reload);
             }
         }
     });

@@ -811,6 +811,7 @@ name = "container-viewer"
 version = "0.1.10"
 dependencies = [
  "anyhow",
+ "async-channel",
  "base64",
  "blocking",
  "chrono",

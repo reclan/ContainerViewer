@@ -1,4 +1,4 @@
-use crate::{AppWindow, Item, Metric, PortLabel, View, docker::*};
+use crate::{AppWindow, Item, Metric, PortLabel, Refresh, View, docker::*};
 use chrono::{DateTime, Utc};
 use slint::{ComponentHandle, Model, ModelRc, SharedString, VecModel};
 use std::collections::{HashMap, HashSet, VecDeque};
@@ -28,6 +28,8 @@ pub struct Data {
     pub groups: HashMap<String, Vec<String>>,
     pub history: VecDeque<[f64; 3]>,
     pub request: u64,
+    pub engine_request: Option<u64>,
+    pub volume_preview: bool,
     pub volume_scan: Option<u64>,
     pub initial_inspector_shown: bool,
     pub measuring: bool,
@@ -337,6 +339,17 @@ pub fn page_config(view: &View<'_>) {
 }
 
 impl Data {
+    // A forced update during docker info invalidates that response. Keep just
+    // the latest request and run it once the in-flight command has returned.
+    // Navigation and periodic refreshes share any pending request.
+    pub fn request_engine(&mut self, reason: Refresh) -> bool {
+        let idle = self.engine_request.is_none();
+        if idle || reason == Refresh::Reload {
+            self.engine_request = Some(self.request);
+        }
+        idle
+    }
+
     // Keep sort order stable while a new disk report is pending. Names can
     // be reused, so only carry a size over for the same known creation date.
     pub fn keep_volume_sizes(&self, inventory: &mut [Volume]) {
@@ -352,6 +365,10 @@ impl Data {
     }
 
     pub fn replace_volumes(&mut self, volumes: Vec<Volume>) {
+        // A preview and its mount results come from one inspection. A user
+        // can check rows while that inspection finishes. Later refreshes must
+        // still drop the selection if deletion eligibility changes.
+        let completing_preview = std::mem::take(&mut self.volume_preview);
         if !self.selected.is_empty() {
             let previous: HashMap<_, _> = self.volumes.iter().map(|v| (&v.name, v)).collect();
             let current: HashMap<_, _> = volumes.iter().map(|v| (&v.name, v)).collect();
@@ -360,7 +377,9 @@ impl Data {
                     .get(name)
                     .zip(current.get(name))
                     .is_some_and(|(old, new)| {
-                        old.same_volume(new) && old.batch_removable() == new.batch_removable()
+                        old.same_volume(new)
+                            && (completing_preview
+                                || old.batch_removable() == new.batch_removable())
                     })
             });
         }
@@ -386,27 +405,37 @@ impl Data {
         self.images = images;
     }
 
-    pub fn metrics(&mut self, ui: &AppWindow) {
+    pub fn metrics(&mut self, ui: &AppWindow, record: bool) {
         let view = ui.global::<View>();
         let cpu = self.stats.values().fold(0.0, |total, s| total + s.cpu);
         let ram = self.stats.values().map(|s| s.memory).sum::<u64>();
         let rx = self.stats.values().map(|s| s.net_in).sum::<u64>();
         let tx = self.stats.values().map(|s| s.net_out).sum::<u64>();
-        if self.history.len() == 32 {
-            self.history.pop_front();
+        if record {
+            if self.history.len() == 32 {
+                self.history.pop_front();
+            }
+            self.history.push_back([cpu, ram as f64, (rx + tx) as f64]);
         }
-        self.history.push_back([cpu, ram as f64, (rx + tx) as f64]);
         let metrics = [
             (
                 "CPU",
                 format!("{cpu:.1}%"),
-                format!("{} cores", self.engine.cpus),
+                if self.engine.cpus == 0 {
+                    "CPU count unavailable".into()
+                } else {
+                    format!("{} cores", self.engine.cpus)
+                },
                 "#3b82f6",
             ),
             (
                 "MEM",
                 format!("{:.2} GiB", ram as f64 / (1u64 << 30) as f64),
-                format!("of {}", bytes(self.engine.memory)),
+                if self.engine.memory == 0 {
+                    "Memory limit unavailable".into()
+                } else {
+                    format!("of {}", bytes(self.engine.memory))
+                },
                 "#10b981",
             ),
             (
@@ -729,11 +758,16 @@ impl Data {
                 );
             }
         } else if page == 3 {
-            let (label, ratio) = volume_usage(&self.volumes);
+            let (label, ratio) = if self.volume_preview {
+                ("Checking volume usage…".into(), 0.)
+            } else {
+                volume_usage(&self.volumes)
+            };
             view.set_usage_summary(label.into());
             view.set_usage_summary_ratio(ratio);
             for v in &self.volumes {
                 let (status, tone) = match v.links {
+                    None if self.volume_preview => ("Checking…", 2),
                     None => ("Unknown", 2),
                     Some(0) => ("Unused", 0),
                     Some(_) => ("In use", 1),
@@ -753,6 +787,7 @@ impl Data {
                         status: status.into(),
                         tone,
                         hint: match v.links {
+                            None if self.volume_preview => "Checking container mounts…".into(),
                             None => "Could not verify volume usage. Deletion disabled.".into(),
                             Some(0) if v.created.is_empty() => {
                                 "Unused. Creation date unavailable, so bulk deletion is disabled."
@@ -772,6 +807,7 @@ impl Data {
                             .unwrap_or_else(|| "—".into())
                             .into(),
                         value: match v.links {
+                            None if self.volume_preview => "—".into(),
                             None => "Unknown".into(),
                             Some(0) => "— (unused)".into(),
                             Some(n) if v.mounted_by.is_empty() => format!("{n} linked").into(),
@@ -1143,6 +1179,53 @@ mod tests {
         ];
         data.keep_volume_sizes(&mut fresh);
         assert_eq!(fresh.map(|v| v.size), [Some(300), None, None]);
+    }
+
+    #[test]
+    fn forced_engine_refresh_supersedes_a_pending_poll_once() {
+        let mut data = Data::default();
+        assert!(data.request_engine(Refresh::Reload));
+        data.request = 1;
+        assert!(!data.request_engine(Refresh::Periodic));
+        assert!(!data.request_engine(Refresh::Navigate));
+        assert_eq!(data.engine_request, Some(0));
+        assert!(!data.request_engine(Refresh::Reload));
+        data.request = 2;
+        assert!(!data.request_engine(Refresh::Reload));
+        assert_eq!(data.engine_request.take(), Some(2));
+        assert!(data.request_engine(Refresh::Periodic));
+        assert_eq!(data.engine_request, Some(2));
+    }
+
+    #[test]
+    fn selections_survive_only_the_matching_volume_preview() {
+        let volume = |name: &str, created: &str, links| Volume {
+            name: name.into(),
+            created: created.into(),
+            links,
+            ..Default::default()
+        };
+        let mut data = Data {
+            volume_preview: true,
+            volumes: vec![
+                volume("free", "today", None),
+                volume("busy", "today", None),
+                volume("new", "yesterday", None),
+            ],
+            selectable: vec!["free".into(), "busy".into(), "new".into()],
+            ..Data::default()
+        };
+        data.toggle_select("");
+        assert!(data.volumes.iter().all(|v| !v.batch_removable()));
+        data.replace_volumes(vec![
+            volume("free", "today", Some(0)),
+            volume("busy", "today", Some(1)),
+            volume("new", "today", Some(0)),
+        ]);
+        assert_eq!(data.ids(""), ["free", "busy"]);
+        assert!(!data.volume_preview);
+        data.replace_volumes(vec![volume("busy", "today", Some(0))]);
+        assert!(data.selected.is_empty());
     }
 
     #[test]
