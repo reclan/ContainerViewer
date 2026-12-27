@@ -1,6 +1,6 @@
 use crate::{AppWindow, Item, Metric, PortLabel, View, docker::*};
 use chrono::{DateTime, Utc};
-use slint::{ComponentHandle, ModelRc, SharedString, VecModel};
+use slint::{ComponentHandle, Model, ModelRc, SharedString, VecModel};
 use std::collections::{HashMap, HashSet, VecDeque};
 
 pub fn model<T: Clone + 'static>(items: Vec<T>) -> ModelRc<T> {
@@ -22,9 +22,13 @@ pub struct Data {
     pub selected: HashSet<String>,
     pub collapsed: HashSet<String>,
     pub selectable: Vec<String>,
+    // Only visible rows have a model index. Collapsed Compose children
+    // remain selectable through their group or the header.
+    pub row_index: HashMap<SharedString, usize>,
     pub groups: HashMap<String, Vec<String>>,
     pub history: VecDeque<[f64; 3]>,
     pub request: u64,
+    pub volume_scan: Option<u64>,
     pub initial_inspector_shown: bool,
     pub measuring: bool,
     pub stats_error: String,
@@ -333,6 +337,20 @@ pub fn page_config(view: &View<'_>) {
 }
 
 impl Data {
+    // Keep sort order stable while a new disk report is pending. Names can
+    // be reused, so only carry a size over for the same known creation date.
+    pub fn keep_volume_sizes(&self, inventory: &mut [Volume]) {
+        let old: HashMap<_, _> = self.volumes.iter().map(|v| (&v.name, v)).collect();
+        for v in inventory {
+            if !v.created.is_empty()
+                && let Some(previous) = old.get(&v.name)
+                && previous.same_volume(v)
+            {
+                v.size = previous.size;
+            }
+        }
+    }
+
     pub fn replace_volumes(&mut self, volumes: Vec<Volume>) {
         if !self.selected.is_empty() {
             let previous: HashMap<_, _> = self.volumes.iter().map(|v| (&v.name, v)).collect();
@@ -440,7 +458,7 @@ impl Data {
         }
     }
 
-    pub fn toggle_select(&mut self, key: &str) {
+    fn toggle_select(&mut self, key: &str) {
         let ids = if key.is_empty() {
             self.selectable.clone()
         } else {
@@ -454,6 +472,87 @@ impl Data {
                 self.selected.insert(id);
             }
         }
+    }
+
+    pub fn select(&mut self, view: &View<'_>, key: Option<&str>) {
+        let (used, unverified) = self.select_rows(&view.get_rows(), key);
+        if view.get_usage_page() {
+            view.set_selected_in_use(view.get_selected_in_use() + used);
+            view.set_selected_unverified(view.get_selected_unverified() + unverified);
+        }
+        self.selection_summary(view);
+    }
+
+    // Checkbox changes never affect ordering or filters. Update the existing
+    // model and return the change in skipped targets for the deletion toolbar.
+    fn select_rows(&mut self, rows: &ModelRc<Item>, key: Option<&str>) -> (i32, i32) {
+        let single = key.filter(|k| !k.is_empty());
+        if let Some(k) = single
+            && !self.row_index.contains_key(k)
+        {
+            // Stale menu action, filtered row, or disabled build.
+            return (0, 0);
+        }
+        match key {
+            Some(key) => self.toggle_select(key),
+            None => self.selected.clear(),
+        }
+
+        let mut delta = (0, 0);
+        let mut patch = |i: usize| {
+            let Some(mut row) = rows.row_data(i) else {
+                return;
+            };
+            let (selected, partial) = if let Some(children) = self.groups.get(row.key.as_str()) {
+                let count = children
+                    .iter()
+                    .filter(|k| self.selected.contains(*k))
+                    .count();
+                (count == children.len(), count > 0 && count < children.len())
+            } else {
+                (self.selected.contains(row.key.as_str()), false)
+            };
+            if (row.selected, row.partial) == (selected, partial) {
+                return;
+            }
+            let change = i32::from(selected) - i32::from(row.selected);
+            delta.0 += change * i32::from(row.tone == 1);
+            delta.1 += change * i32::from(row.unverified);
+            row.selected = selected;
+            row.partial = partial;
+            rows.set_row_data(i, row);
+        };
+        if let Some(key) = single {
+            patch(self.row_index[key]);
+            if let Some(children) = self.groups.get(key) {
+                for child in children {
+                    if let Some(&i) = self.row_index.get(child.as_str()) {
+                        patch(i);
+                    }
+                }
+            } else if let Some((parent, _)) = self
+                .groups
+                .iter()
+                .find(|(_, children)| children.iter().any(|id| id == key))
+            {
+                patch(self.row_index[parent.as_str()]);
+            }
+        } else {
+            for &i in self.row_index.values() {
+                patch(i);
+            }
+        }
+        delta
+    }
+
+    fn selection_summary(&self, view: &View<'_>) {
+        if view.get_page() == 0 {
+            self.update_commands(view);
+        }
+        view.set_selected(self.selected.len() as i32);
+        view.set_all_selected(
+            !self.selected.is_empty() && self.selectable.len() == self.selected.len(),
+        );
     }
 
     pub fn update_commands(&self, view: &View<'_>) {
@@ -649,6 +748,7 @@ impl Data {
                     Item {
                         key: v.name.as_str().into(),
                         name: v.name.as_str().into(),
+                        unverified: tone != 1 && !v.batch_removable(),
                         subtitle: v.project.as_str().into(),
                         status: status.into(),
                         tone,
@@ -832,37 +932,49 @@ impl Data {
         }
         self.update_selection(&mut rows);
         view.set_selectable_count(self.selectable.len() as i32);
-        if page == 0 {
-            self.update_commands(&view);
-        }
-        view.set_selected(self.selected.len() as i32);
-        view.set_all_selected(
-            !self.selected.is_empty() && self.selectable.len() == self.selected.len(),
-        );
+        self.selection_summary(&view);
         if view.get_usage_page() {
             view.set_selected_in_use(
                 rows.iter().filter(|r| r.selected && r.tone == 1).count() as i32
             );
-            let unverified = if page == 3 {
-                self.volumes
-                    .iter()
-                    .filter(|v| {
-                        self.selected.contains(&v.name)
-                            && !matches!(v.links, Some(1..))
-                            && !v.batch_removable()
-                    })
-                    .count()
-            } else {
-                0
-            };
-            view.set_selected_unverified(unverified as i32);
+            view.set_selected_unverified(
+                rows.iter().filter(|r| r.selected && r.unverified).count() as i32,
+            );
         }
         if page == 0 && view.get_grouped() {
             rows = self.group_containers(rows, sort, view.get_desc());
         }
-        if slint::Model::iter(&view.get_rows()).ne(rows.iter().cloned()) {
+        self.index_rows(&rows);
+        let current = view.get_rows();
+        if current.row_count() != rows.len()
+            || current
+                .iter()
+                .zip(&rows)
+                .any(|(old, new)| old.key != new.key)
+        {
             view.set_rows(model(rows));
+        } else {
+            // Metadata and progress can change several times per second.
+            for (i, (previous, mut row)) in current.iter().zip(rows).enumerate() {
+                // Slint compares nested models by identity, including the
+                // port labels of an otherwise unchanged container.
+                if page == 0 && previous.ports.iter().eq(row.ports.iter()) {
+                    row.ports = previous.ports.clone();
+                }
+                if previous != row {
+                    current.set_row_data(i, row);
+                }
+            }
         }
+    }
+
+    fn index_rows(&mut self, rows: &[Item]) {
+        self.row_index = rows
+            .iter()
+            .enumerate()
+            .filter(|(_, row)| !row.selection_disabled)
+            .map(|(i, row)| (row.key.clone(), i))
+            .collect();
     }
 
     // The input contains only filtered, sorted containers. Keep their order within
@@ -1007,6 +1119,33 @@ mod tests {
     }
 
     #[test]
+    fn pending_disk_report_keeps_sizes_only_for_identical_volumes() {
+        let volume = |name: &str, created: &str| Volume {
+            name: name.into(),
+            created: created.into(),
+            ..Default::default()
+        };
+        let mut data = Data {
+            volumes: vec![
+                volume("db", "old"),
+                volume("temporary", ""),
+                volume("data", "today"),
+            ],
+            ..Default::default()
+        };
+        for v in &mut data.volumes {
+            v.size = Some(300);
+        }
+        let mut fresh = [
+            volume("data", "today"),
+            volume("db", "new"),
+            volume("temporary", ""),
+        ];
+        data.keep_volume_sizes(&mut fresh);
+        assert_eq!(fresh.map(|v| v.size), [Some(300), None, None]);
+    }
+
+    #[test]
     fn volume_usage_counts_volumes_and_selection_tracks_identity() {
         let mut free = Volume {
             name: "cache".into(),
@@ -1109,6 +1248,83 @@ mod tests {
             selected,
             ..Default::default()
         }
+    }
+
+    #[test]
+    fn checkboxes_update_the_existing_rows_and_skipped_totals() {
+        let mut data = Data::default();
+        let mut items = vec![
+            row("free", "", false),
+            row("used", "", false),
+            row("unknown", "", false),
+            row("no-date", "", false),
+        ];
+        items[1].tone = 1;
+        items[2].tone = 2;
+        items[2].unverified = true;
+        items[3].unverified = true;
+        data.update_selection(&mut items);
+        data.index_rows(&items);
+        let rows = model(items);
+        assert_eq!(data.select_rows(&rows, Some("used")), (1, 0));
+        assert!(rows.row_data(1).unwrap().selected);
+        assert_eq!(data.select_rows(&rows, Some("")), (0, 2));
+        assert!(rows.iter().all(|row| row.selected));
+        assert_eq!(data.select_rows(&rows, Some("unknown")), (0, -1));
+        assert_eq!(data.ids(""), ["free", "used", "no-date"]);
+        assert_eq!(data.select_rows(&rows, None), (-1, -1));
+        assert!(rows.iter().all(|row| !row.selected));
+        assert!(data.selected.is_empty());
+    }
+
+    #[test]
+    fn stale_keys_and_disabled_build_rows_cannot_be_selected() {
+        let mut data = Data::default();
+        let mut items = vec![row("done", "", false), row("active", "", false)];
+        items[1].selection_disabled = true;
+        data.update_selection(&mut items);
+        data.index_rows(&items);
+        let rows = model(items);
+        data.select_rows(&rows, Some("active"));
+        data.select_rows(&rows, Some("filtered-out"));
+        assert!(data.selected.is_empty());
+        data.select_rows(&rows, Some(""));
+        assert_eq!(data.ids(""), ["done"]);
+        assert!(rows.row_data(0).unwrap().selected);
+        assert!(!rows.row_data(1).unwrap().selected);
+        data.select_rows(&rows, Some(""));
+        assert!(data.selected.is_empty());
+    }
+
+    #[test]
+    fn project_checkboxes_track_children_even_after_collapsing() {
+        let mut data = Data {
+            containers: vec![container("a", "web"), container("b", "web")],
+            ..Default::default()
+        };
+        let mut children = vec![row("a", "", false), row("b", "", false)];
+        data.update_selection(&mut children);
+        let items = data.group_containers(children.clone(), -1, false);
+        data.index_rows(&items);
+        let rows = model(items);
+        data.select_rows(&rows, Some("b"));
+        assert!(rows.row_data(0).unwrap().partial);
+        assert!(!rows.row_data(1).unwrap().selected);
+        assert!(rows.row_data(2).unwrap().selected);
+        data.select_rows(&rows, Some("project:web"));
+        assert!(rows.iter().all(|r| r.selected && !r.partial));
+
+        data.collapsed.insert("project:web".into());
+        data.update_selection(&mut children);
+        let items = data.group_containers(children, -1, false);
+        data.index_rows(&items);
+        let rows = model(items);
+        data.select_rows(&rows, Some("project:web"));
+        assert!(!rows.row_data(0).unwrap().selected);
+        assert!(data.selected.is_empty());
+        data.select_rows(&rows, Some(""));
+        assert!(rows.row_data(0).unwrap().selected);
+        assert_eq!(data.ids(""), ["a", "b"]);
     }
 
     #[test]

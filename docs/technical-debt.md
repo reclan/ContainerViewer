@@ -16,3 +16,5 @@
 - File dialogs in `operations.rs` and `logs.rs` now go through `DesktopProvider`. Only the desktop module calls `rfd`.
 - The macOS packaging script runs Cargo for both architectures before creating the DMG. Removing `--prebuilt` prevents stale binaries from disagreeing with the version or minimum OS in `Info.plist`.
 - CLI tests check that the fake `docker` is executable before making any calls. On macOS this prevents fallback to a real Docker installation.
+- Containers reuses unchanged port labels so identical rows no longer trigger a redraw on each refresh.
+- Volumes updates sizes when the disk report succeeds even if Docker cannot read the engine status.

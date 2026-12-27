@@ -343,6 +343,21 @@ fn volume_usage_checks_unknown_links_against_stopped_containers() {
     isolated(
         "volume_usage_checks_unknown_links_against_stopped_containers",
         || {
+            let mut inventory = docker::volume_inventory().unwrap();
+            assert_eq!(inventory[0].links, Some(0));
+            assert_eq!(inventory[1].links, Some(1));
+            assert_eq!(inventory[1].mounted_by, "old");
+            assert!(inventory.iter().all(|v| v.size.is_none()));
+            let calls = fs::read_to_string("argv").unwrap();
+            assert!(!calls.contains("system\0df\0"));
+            fs::remove_file("argv").unwrap();
+
+            fs::write("fields", ",\"Links\":0\n").unwrap();
+            docker::volume_usage().unwrap().apply(&mut inventory);
+            assert_eq!(inventory[1].links, Some(1));
+            assert_eq!(inventory[1].size, Some(2_000_000));
+            invocation(&["system", "df", "--verbose", "--format", "{{json .}}"]);
+
             let args = [
                 "volume",
                 "ls",
