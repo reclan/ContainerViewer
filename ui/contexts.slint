@@ -2,6 +2,7 @@ import { ScrollView } from "std-widgets.slint";
 import { Theme } from "theme.slint";
 import { View } from "state.slint";
 import { Label, Button, Glyph } from "controls.slint";
+import { PanelSurface } from "panels.slint";
 
 export component ContextPicker inherits FocusScope {
     in property <length> anchor;
@@ -43,14 +44,10 @@ export component ContextPicker inherits FocusScope {
     }
 
     TouchArea { clicked => { root.dismiss(); } scroll-event(_) => { accept } }
-    Rectangle {
+    PanelSurface {
         x: clamp(root.anchor, 8px, root.width - self.width - 8px);
         y: root.height - 26px - self.height;
         width: 280px; height: min(root.height - 34px, contents.preferred-height);
-        background: Theme.panel; border-width: 1px; border-color: Theme.line; border-radius: 5px;
-        drop-shadow-color: Theme.dark ? #0009 : #10192830;
-        drop-shadow-blur: 14px; drop-shadow-offset-y: 3px;
-        TouchArea { }
         contents := VerticalLayout {
             padding: 5px; spacing: 4px;
             HorizontalLayout {
