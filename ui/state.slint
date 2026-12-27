@@ -13,6 +13,8 @@ export struct Metric { title: string, value: string, detail: string, graph: imag
 export struct ContextItem { name: string, label: string, endpoint: string, kind: string }
 
 export global View {
+    in property <string> shortcut-modifier: "Ctrl";
+    in property <bool> native-window-controls;
     in-out property <int> page;
     in-out property <int> online: -1;
     in-out property <string> engine;

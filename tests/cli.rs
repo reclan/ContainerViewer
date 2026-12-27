@@ -141,6 +141,9 @@ fn isolated(test: &str, check: impl FnOnce()) {
             env::join_paths([&cwd]).unwrap()
         );
         assert_eq!(fs::read_to_string("docker").unwrap(), FAKE);
+        // On macOS an unusable executable would trigger Finder's CLI fallbacks.
+        rustix::fs::access(cwd.join("docker"), rustix::fs::Access::EXEC_OK)
+            .expect("the fake Docker CLI must be executable");
         check();
         assert!(!cwd.join("argv").exists(), "unexpected Docker invocation");
         fs::write("passed", test).unwrap();

@@ -16,7 +16,10 @@ pub fn select() -> Result<()> {
     if env::args_os().nth(1).is_some_and(|arg| arg == PROBE) {
         return probe();
     }
+    let desktop = crate::desktop::provider();
     if env::var_os("SLINT_BACKEND").is_some_and(|value| !value.is_empty()) {
+        // Let Slint read the user's override while keeping the host window style.
+        desktop.window_backend().select()?;
         return Ok(());
     }
 
@@ -25,7 +28,8 @@ pub fn select() -> Result<()> {
     } else {
         "software"
     };
-    slint::BackendSelector::new()
+    desktop
+        .window_backend()
         .backend_name("winit".into())
         .renderer_name(renderer.into())
         .select()?;
@@ -60,7 +64,8 @@ fn gpu_available() -> bool {
 
 // Stop before presenting a frame or starting any Docker work.
 fn probe() -> Result<()> {
-    slint::BackendSelector::new()
+    crate::desktop::provider()
+        .probe_backend()
         .backend_name("winit-femtovg".into())
         .select()?;
     let ui = AppWindow::new()?;
@@ -126,6 +131,7 @@ mod tests {
             "ANGLE (Google, Vulkan SwiftShader Device)",
             "zink (lavapipe)",
             "Software Rasterizer",
+            "Apple Software Renderer",
             "Microsoft Basic Render Driver",
             "GDI Generic",
         ] {
@@ -139,6 +145,8 @@ mod tests {
             "Mesa Intel(R) UHD Graphics (CML GT2)",
             "AMD Radeon RX 6600 (radeonsi, navi23, LLVM 20.1.0)",
             "NVIDIA GeForce RTX 2070/PCIe/SSE2",
+            "Apple M2 Pro",
+            "Intel Iris Plus Graphics OpenGL Engine",
         ] {
             assert!(accelerated(name), "{name}");
         }

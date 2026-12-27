@@ -264,7 +264,7 @@ export component Inspector inherits Rectangle {
                 Rectangle { width: 1px; height: 14px; background: Theme.line; }
                 PanelButton {
                     icon: View.maximized ? @image-url("icons/minimize-2.svg") : @image-url("icons/maximize-2.svg");
-                    tip: View.maximized ? "Restore panel  ·  Ctrl+Enter" : "Full height  ·  Ctrl+Enter";
+                    tip: View.maximized ? "Restore panel  ·  \{View.shortcut-modifier}+Enter" : "Full height  ·  \{View.shortcut-modifier}+Enter";
                     clicked => { View.maximized = !View.maximized; }
                 }
                 PanelButton {

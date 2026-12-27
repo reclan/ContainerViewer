@@ -1,10 +1,10 @@
 # ContainerViewer
 
-**Нативное приложение для управления Docker Engine в Linux и Windows.** Откройте проект Docker Compose, найдите ошибку в логах нескольких сервисов или проверьте, почему новая сборка заняла вдвое больше времени. Всё это можно сделать в одном окне.
+**Нативное приложение для управления Docker Engine в Linux, Windows и macOS.** Откройте проект Docker Compose, найдите ошибку в логах нескольких сервисов или проверьте, почему новая сборка заняла вдвое больше времени. Всё это можно сделать в одном окне.
 
 ContainerViewer написан на Rust и Slint и работает через Docker CLI текущего пользователя. Можно подключиться к локальному движку, выбрать удалённый контекст или работать из Windows с Docker внутри WSL2. Docker Desktop для этого не нужен.
 
-**[Скачать 0.1.8](https://github.com/reclan/ContainerViewer/releases/tag/v0.1.8)** · [Установка](#установка) · [Экраны Linux](#экраны-linux) · [Руководство](docs/guide.md) · [GPLv3](LICENSE)
+**[Скачать 0.1.8 для Windows и Linux](https://github.com/reclan/ContainerViewer/releases/tag/v0.1.8)** · [Установка](#установка) · [Экраны Linux](#экраны-linux) · [Руководство](docs/guide.md) · [GPLv3](LICENSE)
 
 ![ContainerViewer в Linux. Две группы Compose и поиск по запросам orders в журнале выбранного API](docs/screenshots/containers.png)
 
@@ -12,11 +12,12 @@ ContainerViewer написан на Rust и Slint и работает через
 
 Выберите пакет для системы, **в которой будет открываться окно**. Например, если Docker работает в Ubuntu под WSL2, а приложение вы хотите запускать из меню «Пуск», скачайте установщик Windows.
 
-| Где запускать | Скачать | Требования |
+| Где запускать | Пакет | Требования |
 | --- | --- | --- |
 | Windows 10 или 11 на Intel и AMD | [Windows x64 · EXE](https://github.com/reclan/ContainerViewer/releases/download/v0.1.8/container-viewer_0.1.8_x64_setup.exe) | `docker.exe` в PATH или Docker CLI в WSL2 |
 | Ubuntu или Debian на Intel и AMD, в том числе WSL2 с WSLg | [Linux amd64 · DEB](https://github.com/reclan/ContainerViewer/releases/download/v0.1.8/container-viewer_0.1.8_amd64.deb) | glibc 2.35 или новее |
 | Ubuntu или Debian на ARM64, включая NVIDIA DGX Spark | [Linux arm64 · DEB](https://github.com/reclan/ContainerViewer/releases/download/v0.1.8/container-viewer_0.1.8_arm64.deb) | glibc 2.39 или новее |
+| macOS на Apple Silicon или Intel | [Универсальный DMG из исходников](#macos) | macOS 13 или новее |
 
 В пакеты входит графический клиент. Установите Docker CLI и проверьте доступ к движку командой `docker version`. В выводе должны быть разделы **Client** и **Server**. Для истории сборок нужен Buildx с поддержкой `docker buildx history ls`.
 
@@ -48,6 +49,18 @@ container-viewer
 ```
 
 Приложение также доступно в меню рабочего стола. Запускайте его от обычного пользователя в графической сессии. Для DGX Spark подойдёт сеанс X2Go, а для запуска Linux-версии внутри WSL2 нужен WSLg или другой графический сервер.
+
+### macOS
+
+На Mac с Rust и Xcode Command Line Tools соберите один образ для Apple Silicon и Intel.
+
+```sh
+rustup target add aarch64-apple-darwin x86_64-apple-darwin
+./packaging/macos/build.sh
+open target/ContainerViewer.app
+```
+
+Для установки откройте `target/container-viewer_<версия>_universal.dmg` и перетащите **ContainerViewer** в **Applications**. У сборки локальная подпись ad hoc, заверения Apple нет. [Подробнее о запуске из Finder и подключении к Docker](docs/guide.md#macos).
 
 ## Экраны Linux
 
@@ -101,6 +114,8 @@ container-viewer
 </details>
 
 ## Управление
+
+На Mac используйте **⌘** вместо **Ctrl**. Например, **⌘K** открывает список контекстов, **⌘F** ищет в журнале, **⌘W** закрывает окно.
 
 | Действие | Клавиши |
 | --- | --- |
