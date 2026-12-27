@@ -140,7 +140,7 @@ pub fn volume_inventory_with_preview(preview: impl FnOnce(&[Volume])) -> Result<
 
 fn read_inventory(with_usage: bool, preview: impl FnOnce(&[Volume])) -> Result<Vec<Volume>> {
     let started = Instant::now();
-    let inventory = run(&["volume", "ls", "--quiet"], 30)?;
+    let inventory = super::cli::read(&["volume", "ls", "--quiet"], 30)?;
     let names: Vec<_> = inventory.stdout.lines().filter(|s| !s.is_empty()).collect();
     publish_count(started, Some(names.len()));
     if names.is_empty() {

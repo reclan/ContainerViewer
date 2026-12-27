@@ -1,7 +1,10 @@
+mod containers;
+mod order;
 use crate::{AppWindow, Item, Metric, PortLabel, Refresh, View, docker::*};
 use chrono::{DateTime, Utc};
 use slint::{ComponentHandle, Model, ModelRc, SharedString, VecModel};
 use std::collections::{HashMap, HashSet, VecDeque};
+use std::time::Instant;
 
 pub fn model<T: Clone + 'static>(items: Vec<T>) -> ModelRc<T> {
     ModelRc::new(VecModel::from(items))
@@ -26,11 +29,12 @@ pub struct Data {
     // remain selectable through their group or the header.
     pub row_index: HashMap<SharedString, usize>,
     pub groups: HashMap<String, Vec<String>>,
-    pub history: VecDeque<[f64; 3]>,
+    pub history: VecDeque<(Instant, [f64; 3])>,
     pub request: u64,
     pub engine_request: Option<u64>,
     pub volume_preview: bool,
-    pub volume_scan: Option<u64>,
+    pub inventory_read: ReadSlot,
+    pub volume_scan: crate::refresh::VolumeScan,
     pub initial_inspector_shown: bool,
     pub measuring: bool,
     pub stats_error: String,
@@ -405,6 +409,20 @@ impl Data {
         self.images = images;
     }
 
+    fn record_totals(&mut self, now: Instant, interval: i32, totals: [f64; 3]) {
+        if self
+            .history
+            .back()
+            .is_some_and(|(last, _)| now.duration_since(*last) > crate::stats::max_gap(interval))
+        {
+            self.history.clear();
+        }
+        if self.history.len() == 32 {
+            self.history.pop_front();
+        }
+        self.history.push_back((now, totals));
+    }
+
     pub fn metrics(&mut self, ui: &AppWindow, record: bool) {
         let view = ui.global::<View>();
         let cpu = self.stats.values().fold(0.0, |total, s| total + s.cpu);
@@ -412,10 +430,11 @@ impl Data {
         let rx = self.stats.values().map(|s| s.net_in).sum::<u64>();
         let tx = self.stats.values().map(|s| s.net_out).sum::<u64>();
         if record {
-            if self.history.len() == 32 {
-                self.history.pop_front();
-            }
-            self.history.push_back([cpu, ram as f64, (rx + tx) as f64]);
+            self.record_totals(
+                Instant::now(),
+                view.get_interval(),
+                [cpu, ram as f64, (rx + tx) as f64],
+            );
         }
         let metrics = [
             (
@@ -453,7 +472,10 @@ impl Data {
                     title: title.into(),
                     value: value.into(),
                     detail: detail.into(),
-                    graph: sparkline(&self.history.iter().map(|v| v[i]).collect::<Vec<_>>(), ink),
+                    graph: sparkline(
+                        &self.history.iter().map(|(_, v)| v[i]).collect::<Vec<_>>(),
+                        ink,
+                    ),
                 })
                 .collect(),
         ));
@@ -480,10 +502,12 @@ impl Data {
             .filter(|row| !row.selection_disabled)
             .map(|row| row.key.to_string())
             .collect();
-        let selectable: HashSet<_> = self.selectable.iter().collect();
-        self.selected.retain(|id| selectable.contains(id));
-        for row in rows {
-            row.selected = self.selected.contains(row.key.as_str());
+        if !self.selected.is_empty() {
+            let selectable: HashSet<_> = self.selectable.iter().collect();
+            self.selected.retain(|id| selectable.contains(id));
+            for row in rows {
+                row.selected = self.selected.contains(row.key.as_str());
+            }
         }
     }
 
@@ -630,41 +654,38 @@ impl Data {
             return;
         }
         self.groups.clear();
-        let mut rows = Vec::new();
-        let mut order = HashMap::<String, f64>::new();
-        let mut add = |item: Item, number: f64| {
-            order.insert(item.key.to_string(), number);
-            rows.push(item);
-        };
+        let mut entries = Vec::with_capacity(if query.is_empty() { total } else { 0 });
+        let mut add = |item: Item, number: f64| entries.push((item, number));
         if page == 0 {
             for c in &self.containers {
                 let running = c.state == "running";
                 let paused = c.state == "paused";
+                if !match filter {
+                    1 => running,
+                    2 => paused,
+                    3 => !running && !paused,
+                    _ => true,
+                } {
+                    continue;
+                }
                 let ports = c
                     .ports
                     .iter()
                     .map(Port::binding)
                     .collect::<Vec<_>>()
                     .join("\n");
-                if !(match filter {
-                    1 => running,
-                    2 => paused,
-                    3 => !running && !paused,
-                    _ => true,
-                }) || !matches(
+                if !matches(
                     &query,
                     &[&c.name, &c.id, &c.image, &c.project, &c.service, &ports],
                 ) {
                     continue;
                 }
                 let stats = self.stats.get(&c.id);
-                let port = c.published_tcp();
+                let (value, last) = containers::metrics(stats);
                 let (port_text, labels) = port_labels(
                     &c.ports,
                     running && crate::docker::local_endpoint(&self.engine.endpoint),
                 );
-                let cpu = stats.map_or(0., |s| s.cpu);
-                let ram = stats.map_or(0, |s| s.memory);
                 add(
                     Item {
                         key: c.id.as_str().into(),
@@ -692,22 +713,17 @@ impl Data {
                         extra: port_text.into(),
                         ports: model(labels),
                         hint: ports.into(),
-                        value: stats
-                            .map(|_| format!("{cpu:.1}%"))
-                            .unwrap_or_else(|| "—".into())
-                            .into(),
-                        last: stats
-                            .map(|_| compact_memory(ram))
-                            .unwrap_or_else(|| "—".into())
-                            .into(),
+                        value,
+                        last,
                         running,
                         paused,
                         ..Default::default()
                     },
                     match sort {
-                        3 => port.map_or(0., |p| p.public as f64),
-                        4 => cpu,
-                        _ => ram as f64,
+                        3 => c.published_tcp().map_or(0., |p| p.public as f64),
+                        4 => stats.map_or(0., |s| s.cpu),
+                        5 => stats.map_or(0., |s| s.memory as f64),
+                        _ => 0.,
                     },
                 );
             }
@@ -717,6 +733,7 @@ impl Data {
             view.set_usage_summary_ratio(ratio);
             for i in &self.images {
                 let used = i.containers > 0;
+                let reference = image_ref(i);
                 let dangling = i.tag == "<none>" && i.repository == "<none>";
                 if !(match filter {
                     1 => used,
@@ -725,13 +742,13 @@ impl Data {
                     _ => true,
                 }) || !matches(
                     &query,
-                    &[&i.id, &i.tag, &i.repository, &image_ref(i), &i.digest],
+                    &[&i.id, &i.tag, &i.repository, &reference, &i.digest],
                 ) {
                     continue;
                 }
                 add(
                     Item {
-                        key: image_ref(i).into(),
+                        key: reference.into(),
                         name: i.repository.as_str().into(),
                         subtitle: short(&i.id).into(),
                         status: if used {
@@ -926,21 +943,7 @@ impl Data {
             }
             panel.set_counts(model(counts.to_vec()));
         }
-        if sort >= 0 {
-            let desc = view.get_desc();
-            rows.sort_by(|a, b| {
-                let ordering = match sort {
-                    0 => a.name.to_lowercase().cmp(&b.name.to_lowercase()),
-                    1 => a.status.cmp(&b.status),
-                    2 => a.info.cmp(&b.info),
-                    6 => a.subtitle.cmp(&b.subtitle),
-                    5 if page == 4 => a.platform.cmp(&b.platform),
-                    4 if page == 3 => a.value.cmp(&b.value),
-                    _ => order[a.key.as_str()].total_cmp(&order[b.key.as_str()]),
-                };
-                if desc { ordering.reverse() } else { ordering }
-            });
-        }
+        let mut rows = order::sorted(entries, page, sort, view.get_desc());
         if page == 4 {
             let (live, past): (Vec<_>, Vec<_>) = rows.into_iter().partition(|r| r.tone == 2);
             rows = Vec::new();
@@ -1012,117 +1015,36 @@ impl Data {
             .map(|(i, row)| (row.key.clone(), i))
             .collect();
     }
-
-    // The input contains only filtered, sorted containers. Keep their order within
-    // projects and include collapsed children in project actions and selection.
-    fn group_containers(&mut self, rows: Vec<Item>, sort: i32, desc: bool) -> Vec<Item> {
-        let projects: HashMap<_, _> = self
-            .containers
-            .iter()
-            .filter(|c| !c.project.is_empty())
-            .map(|c| (c.id.as_str(), c.project.as_str()))
-            .collect();
-        if projects.is_empty() {
-            return rows;
-        }
-        let mut roots = Vec::new();
-        let mut members = HashMap::<&str, Vec<Item>>::new();
-        for mut row in rows {
-            let Some(&project) = projects.get(row.key.as_str()) else {
-                roots.push(row);
-                continue;
-            };
-            let children = members.entry(project).or_insert_with(|| {
-                roots.push(Item {
-                    name: project.into(),
-                    group: true,
-                    ..Default::default()
-                });
-                Vec::new()
-            });
-            row.child = true;
-            children.push(row);
-        }
-        // A project's name may sort differently from its first matching child.
-        if sort == 0 {
-            roots.sort_by(|a, b| {
-                let order = a.name.to_lowercase().cmp(&b.name.to_lowercase());
-                if desc { order.reverse() } else { order }
-            });
-        }
-        let mut grouped = Vec::new();
-        for root in roots {
-            if !root.group {
-                grouped.push(root);
-                continue;
-            }
-            let mut children = members.remove(root.name.as_str()).unwrap();
-            let key = format!("project:{}", root.name);
-            let expanded = !self.collapsed.contains(&key);
-            self.groups.insert(
-                key.clone(),
-                children.iter().map(|r| r.key.to_string()).collect(),
-            );
-            let total = children.len();
-            let selected = children.iter().filter(|r| r.selected).count();
-            let running = children.iter().filter(|r| r.running).count();
-            let paused = children.iter().filter(|r| r.paused).count();
-            let tone = if running == total {
-                1
-            } else if paused == total {
-                2
-            } else if running + paused == 0 {
-                0
-            } else {
-                4
-            };
-            let stats = children
-                .iter()
-                .filter_map(|r| self.stats.get(r.key.as_str()));
-            let cpu = stats.clone().map(|s| s.cpu).sum::<f64>();
-            let mem = stats.map(|s| s.memory).sum::<u64>();
-            let noun = if total == 1 {
-                "container"
-            } else {
-                "containers"
-            };
-            grouped.push(Item {
-                key: key.into(),
-                subtitle: format!("({total})").into(),
-                selected: selected == total,
-                partial: selected > 0 && selected < total,
-                running: running > 0,
-                paused: paused > 0,
-                expanded,
-                status: format!("{running}/{total} up").into(),
-                hint: format!("{running} of {total} {noun} running").into(),
-                tone,
-                info: "Compose".into(),
-                value: format!("{cpu:.1}%").into(),
-                last: bytes(mem).into(),
-                ..root
-            });
-            if expanded {
-                grouped.append(&mut children);
-            }
-        }
-        grouped
-    }
 }
 
 fn numeric(sort: i32, size: u64, count: usize, t: &str) -> f64 {
     match sort {
         3 => size as f64,
         4 => count as f64,
-        _ => DateTime::parse_from_rfc3339(t)
+        5 => DateTime::parse_from_rfc3339(t)
             .map(|t| t.timestamp() as f64)
             .unwrap_or_default(),
+        _ => 0.,
     }
 }
 
 #[cfg(test)]
 mod tests {
     use super::*;
+
+    #[test]
+    fn totals_keep_only_recent_contiguous_samples() {
+        let mut data = Data::default();
+        let start = Instant::now();
+        for t in 0..40 {
+            data.record_totals(start + std::time::Duration::from_secs(t), 5, [t as f64; 3]);
+        }
+        assert_eq!(data.history.len(), 32);
+        assert_eq!(data.history[0].1, [8.; 3]);
+        data.record_totals(start + std::time::Duration::from_secs(55), 5, [55.; 3]);
+        assert_eq!(data.history.len(), 1);
+        assert_eq!(data.history[0].1, [55.; 3]);
+    }
 
     #[test]
     fn build_selection_follows_filtered_refs_and_excludes_disabled_rows() {

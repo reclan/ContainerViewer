@@ -9,7 +9,8 @@ use std::{
     env,
     ffi::OsString,
     process::Command,
-    sync::{Arc, LazyLock, Mutex, OnceLock},
+    sync::{Arc, LazyLock, Mutex, Weak},
+    time::{Duration, Instant},
 };
 
 // Distinguish a direct host from a named context literally called DOCKER_HOST.
@@ -24,7 +25,7 @@ struct Target {
 struct Session {
     provider: Arc<dyn DockerProvider>,
     target: Mutex<Option<Target>>,
-    endpoint: OnceLock<String>,
+    endpoint: Mutex<Endpoint>,
     volume_count: super::disk::VolumeCount,
 }
 
@@ -33,21 +34,69 @@ impl Default for Session {
         Self {
             provider: providers::native(),
             target: Mutex::default(),
-            endpoint: OnceLock::default(),
+            endpoint: Mutex::default(),
             volume_count: Default::default(),
         }
     }
 }
 
 pub(super) fn provider() -> Arc<dyn DockerProvider> {
-    snapshot().0.provider.clone()
+    snapshot().session.provider.clone()
+}
+
+/// A UI owner keeps the sole strong reference to the latest read. Superseding
+/// it or dropping the owner only signals cancellation, never waits on a worker.
+#[derive(Default)]
+pub struct ReadSlot(Option<Arc<()>>);
+
+impl ReadSlot {
+    pub fn replace(&mut self) -> ReadTicket {
+        ReadTicket(Arc::downgrade(self.0.insert(Arc::new(()))))
+    }
+
+    pub fn cancel(&mut self) {
+        self.0 = None;
+    }
+}
+
+#[derive(Clone)]
+pub struct ReadTicket(Weak<()>);
+
+impl ReadTicket {
+    pub fn cancelled(&self) -> bool {
+        self.0.strong_count() == 0
+    }
+
+    /// Scope the ticket to a copy of the worker's pinned snapshot. Nested
+    /// reads (including mount-owner inspection) inherit it, siblings don't.
+    pub fn run<T>(&self, task: impl FnOnce() -> Result<T>) -> Result<T> {
+        ensure!(!self.cancelled(), "Docker request cancelled");
+        let mut active = snapshot();
+        active.read = Some(self.clone());
+        let result = active.run(task);
+        ensure!(!self.cancelled(), "Docker request cancelled");
+        result
+    }
+}
+
+pub(super) fn read_cancelled() -> bool {
+    ACTIVE.with_borrow(|active| {
+        active
+            .as_ref()
+            .and_then(|s| s.read.as_ref())
+            .is_some_and(ReadTicket::cancelled)
+    })
 }
 
 /// Capture before spawning a worker so all its commands stay on the same engine.
 #[derive(Clone)]
-pub struct Snapshot(Arc<Session>);
+pub struct Snapshot {
+    session: Arc<Session>,
+    read: Option<ReadTicket>,
+}
 
-static CURRENT: LazyLock<Mutex<Snapshot>> = LazyLock::new(|| Mutex::new(Snapshot(Arc::default())));
+static CURRENT: LazyLock<Mutex<Snapshot>> =
+    LazyLock::new(|| Mutex::new(Snapshot::from_session(Session::default())));
 static INITIAL_HOST: LazyLock<Option<OsString>> =
     LazyLock::new(|| env::var_os("DOCKER_HOST").filter(|s| !s.is_empty()));
 thread_local! {
@@ -61,15 +110,22 @@ pub fn snapshot() -> Snapshot {
 }
 
 impl Snapshot {
+    fn from_session(session: Session) -> Self {
+        Self {
+            session: Arc::new(session),
+            read: None,
+        }
+    }
+
     fn new(target: Target) -> Self {
-        Self(Arc::new(Session {
+        Self::from_session(Session {
             target: Mutex::new(Some(target)),
             ..Default::default()
-        }))
+        })
     }
 
     pub(super) fn volume_count(&self) -> &super::disk::VolumeCount {
-        &self.0.volume_count
+        &self.session.volume_count
     }
 
     /// Nested calls restore the enclosing job, even on a worker-pool unwind.
@@ -127,10 +183,20 @@ fn endpoint_label(uri: &str) -> String {
     .to_owned()
 }
 
-/// List local CLI contexts independently of the current daemon's availability.
-/// The empty key represents the original DOCKER_HOST when explicitly configured.
-pub fn contexts() -> Result<Vec<(String, String)>> {
+pub struct ContextList {
+    /// The empty key represents the original DOCKER_HOST when explicitly configured.
+    pub entries: Vec<(String, String)>,
+    /// A provider failed, but the remaining entries are usable.
+    pub warning: Option<&'static str>,
+}
+
+/// Discover available connections independently of the current daemon's availability.
+pub fn discover_contexts() -> Result<ContextList> {
     providers::contexts(native_contexts())
+}
+
+pub fn contexts() -> Result<Vec<(String, String)>> {
+    Ok(discover_contexts()?.entries)
 }
 
 fn native_contexts() -> Result<Vec<(String, String)>> {
@@ -162,14 +228,14 @@ fn native_contexts() -> Result<Vec<(String, String)>> {
 /// Existing workers keep the old session, including its own metadata caches.
 pub fn switch_context(name: &str) -> Result<super::Info> {
     if let Some(provider) = providers::alternative(name)? {
-        return connect(Snapshot(Arc::new(Session {
+        return connect(Snapshot::from_session(Session {
             provider,
             target: Mutex::new(Some(Target {
                 context: Some("default".into()),
                 host: None,
             })),
             ..Session::default()
-        })));
+        }));
     }
     let target = if name.is_empty() {
         Target {
@@ -208,7 +274,9 @@ impl Target {
         let mut context = context.filter(|s| !s.is_empty());
         let host = host.filter(|s| !s.is_empty());
         if context.is_none() && host.is_none() {
-            let raw = discover().context("Cannot determine the active Docker context")?;
+            // The window displays the outer error. Preserve the provider's
+            // recovery instructions when its CLI is missing.
+            let raw = discover()?;
             let name = raw.trim_end_matches(['\r', '\n']);
             ensure!(
                 !name.trim().is_empty() && !name.contains(['\0', '\n', '\r', '\u{fffd}']),
@@ -273,7 +341,7 @@ impl Target {
         Ok(command)
     }
 
-    fn display_endpoint(&self, context: &str, inspect: impl FnOnce() -> Option<String>) -> String {
+    fn endpoint(&self, inspect: impl FnOnce() -> Option<String>) -> Option<String> {
         // Named contexts take precedence over DOCKER_HOST, except for Docker's
         // special default context, which is itself configured by DOCKER_HOST.
         let host = if let Some(host) = self.direct_host() {
@@ -283,15 +351,53 @@ impl Target {
         };
         // Remote URIs can include usernames, credentials or query parameters.
         host.as_deref()
+            .filter(|s| !s.trim().is_empty())
             .map(endpoint_label)
-            .unwrap_or_else(|| format!("Context {context}"))
+    }
+}
+
+// Only a successful lookup is permanent. A failed inspect may take several
+// seconds itself, so start the retry delay after it finishes.
+#[derive(Default)]
+enum Endpoint {
+    #[default]
+    Unknown,
+    Retry {
+        at: Instant,
+        delay: Duration,
+    },
+    Resolved(String),
+}
+
+impl Endpoint {
+    fn display(
+        &mut self,
+        context: &str,
+        now: impl Fn() -> Instant,
+        resolve: impl FnOnce() -> Option<String>,
+    ) -> String {
+        let delay = match self {
+            Self::Resolved(label) => return label.clone(),
+            Self::Retry { at, .. } if now() < *at => return format!("Context {context}"),
+            Self::Retry { delay, .. } => (*delay * 2).min(Duration::from_secs(60)),
+            Self::Unknown => Duration::from_secs(5),
+        };
+        if let Some(label) = resolve() {
+            *self = Self::Resolved(label.clone());
+            return label;
+        }
+        *self = Self::Retry {
+            at: now() + delay,
+            delay,
+        };
+        format!("Context {context}")
     }
 }
 
 fn session() -> Result<Target> {
     let selected_session = snapshot();
     let mut target = selected_session
-        .0
+        .session
         .target
         .lock()
         .unwrap_or_else(|e| e.into_inner());
@@ -315,12 +421,12 @@ pub(super) fn unbound_command() -> Result<Command> {
 
 pub fn command() -> Result<Command> {
     let snap = snapshot();
-    snap.run(|| Ok(session()?.apply(snap.0.provider.command()?)))
+    snap.run(|| Ok(session()?.apply(snap.session.provider.command()?)))
 }
 
 pub fn terminal_command() -> Result<Command> {
     let active = snapshot();
-    active.run(|| session()?.terminal(active.0.provider.command()?))
+    active.run(|| session()?.terminal(active.session.provider.command()?))
 }
 
 /// Resolve the selected CLI context without contacting the Docker Engine.
@@ -335,29 +441,31 @@ pub fn context_name() -> Result<String> {
 pub(super) fn description(reported: &str) -> Result<(String, String)> {
     let target = session()?;
     let name = target.name(reported);
-    // Resolve the bound context only once, when the info panel first needs it.
-    let session = snapshot();
-    let endpoint = session.0.endpoint.get_or_init(|| {
-        target.display_endpoint(name, || {
-            super::cli::json(
-                &[
-                    "context",
-                    "inspect",
-                    "--format",
-                    "{{json .Endpoints.docker.Host}}",
-                    "--",
-                    name,
-                ],
-                5,
-            )
-            .ok()?
-            .as_str()
-            .map(str::to_owned)
-        })
-    });
+    let session = snapshot().session;
+    let inspect = || {
+        cli::json(
+            &[
+                "context",
+                "inspect",
+                "--format",
+                "{{json .Endpoints.docker.Host}}",
+                "--",
+                name,
+            ],
+            5,
+        )
+        .ok()?
+        .as_str()
+        .map(str::to_owned)
+    };
+    let endpoint = session
+        .endpoint
+        .lock()
+        .unwrap_or_else(|e| e.into_inner())
+        .display(name, Instant::now, || target.endpoint(inspect));
     Ok((
-        session.0.provider.label().unwrap_or(name).to_owned(),
-        endpoint.clone(),
+        session.provider.label().unwrap_or(name).to_owned(),
+        endpoint,
     ))
 }
 
@@ -365,6 +473,42 @@ pub(super) fn description(reported: &str) -> Result<(String, String)> {
 mod tests {
     use super::*;
     use std::ffi::OsStr;
+
+    #[test]
+    fn only_the_current_read_can_start() {
+        let mut slot = ReadSlot::default();
+        let old = slot.replace();
+        let current = slot.replace();
+        assert!(old.run::<()>(|| panic!("obsolete task started")).is_err());
+        assert_eq!(current.run(|| Ok(7)).unwrap(), 7);
+        drop(slot);
+        assert!(current.cancelled());
+    }
+
+    #[test]
+    fn read_ticket_follows_the_pinned_job_and_never_leaks_to_the_next_task() {
+        let session = Snapshot::new(Target {
+            context: Some("test".into()),
+            host: None,
+        });
+        let mut slot = ReadSlot::default();
+        session.run(|| {
+            let result = slot.replace().run(|| {
+                let child = snapshot();
+                assert!(Arc::ptr_eq(&session.session, &child.session));
+                slot.cancel();
+                assert!(read_cancelled());
+                assert!(child.run(read_cancelled));
+                assert!(!session.run(read_cancelled));
+                assert!(read_cancelled());
+                Ok(())
+            });
+            assert!(result.is_err());
+            assert!(!read_cancelled());
+            assert!(Arc::ptr_eq(&snapshot().session, &session.session));
+        });
+        assert!(!read_cancelled());
+    }
 
     #[test]
     fn endpoint_labels_never_echo_unrecognized_urls_or_credentials() {
@@ -423,7 +567,11 @@ mod tests {
 
     #[test]
     fn fail_closed_on_discovery_error() {
-        assert!(Target::resolve(None, None, || anyhow::bail!("CLI unavailable")).is_err());
+        let hint = "CLI unavailable. Select another connection.";
+        let error = Target::resolve(None, None, || anyhow::bail!(hint))
+            .err()
+            .unwrap();
+        assert_eq!(error.to_string(), hint);
         for bad in ["", "   ", "a\nb"] {
             assert!(Target::resolve(None, None, || Ok(bad.into())).is_err());
         }
@@ -466,20 +614,58 @@ mod tests {
         let local = "unix:///run/user/1000/docker.sock";
         let remote = "ssh://someone:secret@example.com";
         let direct = Target::resolve(None, Some(local.into()), || panic!()).unwrap();
-        assert_eq!(direct.display_endpoint("default", || panic!()), local);
+        assert_eq!(direct.endpoint(|| panic!()).as_deref(), Some(local));
         let named =
             Target::resolve(Some("remote".into()), Some(local.into()), || panic!()).unwrap();
         assert_eq!(
-            named.display_endpoint("remote", || Some(remote.to_owned())),
-            "ssh://example.com"
+            named.endpoint(|| Some(remote.to_owned())).as_deref(),
+            Some("ssh://example.com")
         );
         let default =
             Target::resolve(Some("default".into()), Some(remote.into()), || panic!()).unwrap();
         assert_eq!(
-            default.display_endpoint("default", || panic!()),
-            "ssh://example.com"
+            default.endpoint(|| panic!()).as_deref(),
+            Some("ssh://example.com")
         );
         let missing = Target::resolve(Some("work".into()), None, || panic!()).unwrap();
-        assert_eq!(missing.display_endpoint("work", || None), "Context work");
+        assert!(missing.endpoint(|| None).is_none());
+        assert!(missing.endpoint(|| Some(" ".into())).is_none());
+    }
+
+    #[test]
+    fn endpoint_retries_back_off_then_keep_the_recovered_label() {
+        let target = Target::resolve(Some("work".into()), None, || panic!()).unwrap();
+        let mut cache = Endpoint::default();
+        let now = std::cell::Cell::new(Instant::now());
+        for seconds in [5, 10, 20, 40, 60, 60] {
+            let finished = now.get() + Duration::from_secs(5);
+            let label = cache.display(
+                "work",
+                || now.get(),
+                || {
+                    now.set(finished);
+                    target.endpoint(|| None)
+                },
+            );
+            assert_eq!(now.get(), finished, "skipped a scheduled retry");
+            assert_eq!(label, "Context work");
+            now.set(now.get() + Duration::from_secs(seconds - 1));
+            assert_eq!(
+                cache.display("work", || now.get(), || panic!("retried too soon")),
+                "Context work"
+            );
+            now.set(now.get() + Duration::from_secs(1));
+        }
+        let label = cache.display(
+            "work",
+            || now.get(),
+            || target.endpoint(|| Some("ssh://user:secret@work.example".into())),
+        );
+        assert_eq!(label, "ssh://work.example");
+        now.set(now.get() + Duration::from_secs(3600));
+        assert_eq!(
+            cache.display("work", || now.get(), || panic!("lost cache")),
+            label
+        );
     }
 }

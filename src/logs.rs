@@ -1,11 +1,12 @@
 //! Container logs and Buildx output. All CLI and file operations run off the window thread.
 mod search;
+mod tails;
 
-use crate::{AppWindow, BuildState, LogEntry, LogSource, LogState, docker};
+use crate::{AppWindow, BuildState, LogEntry, LogSource, LogState, Refresh, docker};
 use chrono::{DateTime, FixedOffset, Local};
 use container_viewer::platform::storage;
 use regex::Regex;
-use slint::{ComponentHandle, Model, ModelExt, SharedString, VecModel};
+use slint::{ComponentHandle, Model, ModelExt, ModelRc, SharedString, VecModel};
 use std::cell::RefCell;
 use std::collections::{HashMap, HashSet};
 use std::fmt::Write as _;
@@ -64,29 +65,19 @@ impl ClearPoint {
 #[derive(Default)]
 struct Requests {
     cleared: RefCell<HashMap<SharedString, ClearPoint>>,
+    // Cursors belong to the published snapshot, including rows dropped by its
+    // memory limit. The UI alone accesses this map, via the worker's reply.
+    snapshot: Arc<Mutex<HashMap<SharedString, ClearPoint>>>,
     revision: Arc<AtomicUsize>,
     queue: Arc<Mutex<Queue>>,
     worker: RefCell<Option<thread::JoinHandle<()>>>,
 }
 
 impl Requests {
-    fn hide_history(
-        &self,
-        sources: impl Iterator<Item = LogSource>,
-        records: impl Iterator<Item = LogEntry>,
-    ) {
-        // Rows carry display names. Resolve them against the inventory that
-        // produced this snapshot, before applying any queued renames.
-        let ids: HashMap<_, _> = sources.map(|s| (s.name, s.id)).collect();
-        let mut points = self.cleared.borrow_mut();
-        for row in records {
-            if let Some(id) = ids.get(&row.source) {
-                points
-                    .entry(id.clone())
-                    .or_default()
-                    .include(DateTime::parse_from_rfc3339(&row.timestamp).ok());
-            }
-        }
+    fn hide_history(&self) {
+        self.cleared
+            .borrow_mut()
+            .extend(self.snapshot.lock().unwrap().drain());
     }
 
     fn retain_history_points(&self, sources: &[LogSource]) -> bool {
@@ -105,14 +96,20 @@ impl Requests {
     }
 
     fn submit(&self, job: impl FnOnce() + Send + 'static) {
+        if let Some(worker) = self.enqueue(job) {
+            self.worker.replace(Some(worker));
+        }
+    }
+
+    fn enqueue(&self, job: impl FnOnce() + Send + 'static) -> Option<thread::JoinHandle<()>> {
         let mut queue = self.queue.lock().unwrap();
         queue.pending = Some(Box::new(job));
         if queue.running {
-            return;
+            return None;
         }
         queue.running = true;
         let shared = self.queue.clone();
-        self.worker.replace(Some(thread::spawn(move || {
+        Some(thread::spawn(move || {
             loop {
                 let job = {
                     let mut queue = shared.lock().unwrap();
@@ -125,7 +122,7 @@ impl Requests {
                 };
                 job();
             }
-        })));
+        }))
     }
 }
 
@@ -141,31 +138,32 @@ impl Drop for Requests {
 
 // Use only an explicit level, never the stream as a severity guess. Split off
 // standalone prefixes for display and keep the exact bytes for search/export.
-fn log_level(message: &str) -> (&'static str, usize) {
-    static LEVEL: LazyLock<Regex> = LazyLock::new(|| {
-        Regex::new(
+static LEVEL: LazyLock<Regex> = LazyLock::new(|| {
+    Regex::new(
             r#"(?ix)^(?:\[\s*|\s*)?(info|warn(?:ing)?|error|fatal|debug|trace|panic)(?:\]|:)?(?:\s+|$)
             |(?:^|[\s,{])"?(?:level|severity)"?\s*[:=]\s*"?(info|warn(?:ing)?|error|fatal|debug|trace|panic)(?:["\s,}]|$)"#,
         )
         .unwrap()
-    });
+});
+fn log_level(message: &str, locations: &mut regex::CaptureLocations) -> (&'static str, usize) {
     let header = &message[..message.floor_char_boundary(256)];
-    let Some(captures) = LEVEL.captures(header) else {
+    let Some(found) = LEVEL.captures_read(locations, header) else {
         return ("", 0);
     };
-    let (name, end) = match captures.get(1) {
-        Some(prefix) => (prefix.as_str(), captures[0].len()),
-        None => (&captures[2], 0),
+    let ((start, stop), end) = match locations.get(1) {
+        Some(prefix) => (prefix, found.end()),
+        None => (locations.get(2).unwrap(), 0),
     };
-    let level = match name.to_ascii_uppercase().as_str() {
-        "INFO" => "INFO",
-        "WARN" | "WARNING" => "WARN",
-        "ERROR" => "ERROR",
-        "FATAL" => "FATAL",
-        "PANIC" => "PANIC",
-        "DEBUG" => "DEBUG",
-        "TRACE" => "TRACE",
-        _ => return ("", 0),
+    let name = &header[start..stop];
+    let level = [
+        "INFO", "WARN", "WARNING", "ERROR", "FATAL", "PANIC", "DEBUG", "TRACE",
+    ]
+    .into_iter()
+    .find(|level| name.eq_ignore_ascii_case(level));
+    let level = match level {
+        Some("WARNING") => "WARN",
+        Some(level) => level,
+        None => return ("", 0),
     };
     (level, end)
 }
@@ -195,7 +193,7 @@ pub fn init(ui: &AppWindow) {
             let logs = ui.global::<LogState>();
             // Include records hidden by the current stream or text filter too.
             if !logs.get_build() {
-                terminal.hide_history(logs.get_sources().iter(), logs.get_records().iter());
+                terminal.hide_history();
             }
             logs.set_cleared(true);
             clear(&logs);
@@ -318,7 +316,7 @@ pub fn stages(ui: &AppWindow, rows: Arc<[LogEntry]>, longest: SharedString, noti
         visible += if header.expanded { end - first } else { 1 };
     }
     logs.set_longest(longest);
-    logs.set_records(Rc::new(BuildRows(rows.clone())).into());
+    logs.set_records(Rc::new(LogRows(rows.clone())).into());
     let folded = slint::ModelRc::new(visible.map(move |row| {
         let row = row as usize;
         let index = ranges.partition_point(|(base, _)| *base <= row) - 1;
@@ -335,11 +333,51 @@ pub fn stages(ui: &AppWindow, rows: Arc<[LogEntry]>, longest: SharedString, noti
     search::refresh(&logs, previous);
 }
 
-pub fn refresh(ui: &AppWindow, containers: &[docker::Container], only_id: &str) {
+pub fn refresh(ui: &AppWindow, containers: &[docker::Container], only_id: &str, reason: Refresh) {
     let logs = ui.global::<LogState>();
     let changed = activate(&logs, only_id, false);
-    let previous: Vec<_> = logs.get_sources().iter().collect();
+    let Some(sources) = poll_sources(
+        containers,
+        only_id,
+        logs.get_sources(),
+        changed,
+        logs.get_scanning(),
+        reason,
+    ) else {
+        return;
+    };
+    // Queue the latest inventory separately from the visible snapshot. Fetch
+    // applies it on resume, even if every source vanished while paused.
+    if logs.get_next_sources().iter().ne(sources.iter().cloned()) {
+        logs.set_next_sources(Rc::new(VecModel::from(sources)).into());
+    }
+    logs.invoke_fetch(changed);
+}
+
+fn poll_sources(
+    containers: &[docker::Container],
+    only_id: &str,
+    previous: ModelRc<LogSource>,
+    changed: bool,
+    scanning: bool,
+    reason: Refresh,
+) -> Option<Vec<LogSource>> {
+    // A changing tail would otherwise restart a slow scan on every tick.
+    // Manual refresh must work even when periodic updates are disabled.
+    if reason == Refresh::Periodic && scanning && !changed {
+        return None;
+    }
+    let previous: Vec<_> = previous.iter().collect();
     let all = changed || previous.iter().all(|c| c.selected);
+    let mut selected = HashSet::new();
+    if !all {
+        selected.extend(
+            previous
+                .iter()
+                .filter(|c| c.selected)
+                .map(|c| c.id.as_str()),
+        );
+    }
     let mut containers: Vec<_> = containers
         .iter()
         .filter(|c| only_id.is_empty() || c.id == only_id)
@@ -350,15 +388,10 @@ pub fn refresh(ui: &AppWindow, containers: &[docker::Container], only_id: &str) 
         .map(|c| LogSource {
             name: c.name.as_str().into(),
             id: c.id.as_str().into(),
-            selected: all || previous.iter().any(|item| item.selected && item.id == c.id),
+            selected: all || selected.contains(c.id.as_str()),
         })
         .collect();
-    // Queue the latest inventory separately from the visible snapshot. Fetch
-    // applies it on resume, even if every source vanished while paused.
-    if logs.get_next_sources().iter().ne(sources.iter().cloned()) {
-        logs.set_next_sources(Rc::new(VecModel::from(sources)).into());
-    }
-    logs.invoke_fetch(changed);
+    Some(sources)
 }
 
 pub fn deactivate(ui: &AppWindow) {
@@ -406,9 +439,19 @@ const BUILD_ROW_LIMIT: usize = 250_000;
 
 // The model is immutable. A search worker can borrow the entire snapshot
 // through its Arc without cloning every row on the UI thread per keystroke.
-struct BuildRows(Arc<[LogEntry]>);
+struct LogRows(Arc<[LogEntry]>);
 
-impl Model for BuildRows {
+impl LogRows {
+    fn snapshot(model: &ModelRc<LogEntry>) -> Arc<[LogEntry]> {
+        model
+            .as_any()
+            .downcast_ref::<Self>()
+            .map(|rows| rows.0.clone())
+            .unwrap_or_else(|| model.iter().collect())
+    }
+}
+
+impl Model for LogRows {
     type Data = LogEntry;
     fn row_count(&self) -> usize {
         self.0.len()
@@ -424,16 +467,30 @@ impl Model for BuildRows {
     }
 }
 
-fn build_rows(output: &str) -> (Arc<[LogEntry]>, bool) {
+// Compare plain output in the producer. For an unchanged poll neither build
+// nor drop a duplicate 250k-row model. An append shares the old prefix.
+fn build_rows(output: &str, previous: Option<&[LogEntry]>) -> (Option<Arc<[LogEntry]>>, bool) {
+    let old = previous.unwrap_or_default();
     let mut lines = output.lines();
-    let rows = lines
-        .by_ref()
-        .take(BUILD_ROW_LIMIT)
-        .map(|message| LogEntry {
-            message: message.into(),
-            ..Default::default()
-        })
-        .collect();
+    let mut tail = lines.by_ref().take(BUILD_ROW_LIMIT).peekable();
+    let common = old
+        .iter()
+        .take_while(|row| tail.next_if_eq(&row.message.as_str()).is_some())
+        .count();
+    let rows = if previous.is_some() && common == old.len() && tail.peek().is_none() {
+        None
+    } else {
+        Some(
+            old[..common]
+                .iter()
+                .cloned()
+                .chain(tail.map(|message| LogEntry {
+                    message: message.into(),
+                    ..Default::default()
+                }))
+                .collect(),
+        )
+    };
     (rows, lines.next().is_some())
 }
 
@@ -444,24 +501,41 @@ fn fetch_build(ui: &AppWindow, logs: &LogState<'_>, requests: &Requests) {
     logs.invoke_interrupt();
     logs.set_loading(true);
     let reference = logs.get_only_id();
+    // Switching to plain output clears the structured model and invalidates
+    // earlier requests. Only plain records can survive into the next poll.
+    let previous = logs
+        .get_records()
+        .as_any()
+        .downcast_ref::<LogRows>()
+        .map(|model| model.0.clone());
     let current = requests.revision.clone();
     let revision = current.load(Ordering::Relaxed);
     let weak = ui.as_weak();
     let session = docker::snapshot();
     requests.submit(move || {
         let cancelled = || current.load(Ordering::Relaxed) != revision;
-        let result = session
-            .run(|| docker::build_logs_cancellable(&reference, cancelled))
-            .map(|output| {
-                let (rows, limited) = build_rows(&output);
-                let longest = rows
-                    .iter()
-                    .map(|row| &row.message)
-                    .max_by_key(|s| s.chars().count())
-                    .cloned()
-                    .unwrap_or_default();
-                (rows, longest, limited)
-            });
+        let result = session.run(|| docker::build_logs_cancellable(&reference, cancelled));
+        if cancelled() {
+            return;
+        }
+        let (output, mut notice) = match result {
+            Ok(output) => (output, String::new()),
+            Err(error) => (String::new(), format!("{error:#}")),
+        };
+        let (rows, limited) = build_rows(&output, previous.as_deref());
+        if limited {
+            notice =
+                format!("Showing and searching only the first {BUILD_ROW_LIMIT} build log lines.");
+        }
+        let update = rows.map(|records| {
+            let longest = records
+                .iter()
+                .map(|row| &row.message)
+                .max_by_key(|s| s.chars().count())
+                .cloned()
+                .unwrap_or_default();
+            (records, longest)
+        });
         if cancelled() {
             return;
         }
@@ -471,32 +545,13 @@ fn fetch_build(ui: &AppWindow, logs: &LogState<'_>, requests: &Requests) {
             }
             let logs = ui.global::<LogState>();
             logs.set_loading(false);
-            let (records, longest, notice) = match result {
-                Ok((rows, longest, true)) => (
-                    rows,
-                    longest,
-                    format!(
-                        "Showing and searching only the first {BUILD_ROW_LIMIT} build log lines."
-                    ),
-                ),
-                Ok((rows, longest, false)) => (rows, longest, String::new()),
-                Err(error) => (
-                    Arc::default(),
-                    SharedString::default(),
-                    format!("{error:#}"),
-                ),
-            };
             logs.set_error(notice.into());
-            let previous = logs.get_rows();
-            if previous
-                .as_any()
-                .downcast_ref::<BuildRows>()
-                .is_some_and(|old| old.0 == records)
-            {
+            let Some((records, longest)) = update else {
                 return;
-            }
+            };
+            let previous = logs.get_rows();
             logs.set_longest(longest);
-            logs.set_records(Rc::new(BuildRows(records)).into());
+            logs.set_records(Rc::new(LogRows(records)).into());
             logs.set_rows(logs.get_records());
             search::refresh(&logs, previous);
         });
@@ -507,6 +562,7 @@ fn fetch(ui: &AppWindow, reset: bool, requests: &Requests) {
     let logs = ui.global::<LogState>();
     if reset || !logs.get_active() {
         requests.cleared.borrow_mut().clear();
+        requests.snapshot.lock().unwrap().clear();
         logs.set_cleared(false);
     }
     if !logs.get_active() {
@@ -524,6 +580,7 @@ fn fetch(ui: &AppWindow, reset: bool, requests: &Requests) {
     }
     let sources_changed = logs.get_next_sources().iter().ne(logs.get_sources().iter());
     if sources_changed {
+        requests.snapshot.lock().unwrap().clear();
         let sources = logs.get_next_sources().iter().collect::<Vec<_>>();
         logs.set_cleared(requests.retain_history_points(&sources));
         set_sources(&logs, sources);
@@ -549,9 +606,11 @@ fn fetch(ui: &AppWindow, reset: bool, requests: &Requests) {
                 .get(&s.id)
                 .copied()
                 .unwrap_or_default();
-            (s.id.to_string(), s.name.to_string(), point)
+            (s.id, s.name, point)
         })
         .collect();
+    let previous = LogRows::snapshot(&logs.get_records());
+    let snapshot = requests.snapshot.clone();
     let tail = [50, 200, 500, 1000][logs.get_tail_index() as usize];
     let since = ["", "10m", "1h", "6h", "24h"][logs.get_time_index() as usize];
     logs.set_loading(true);
@@ -559,55 +618,19 @@ fn fetch(ui: &AppWindow, reset: bool, requests: &Requests) {
     let session = docker::snapshot();
     requests.submit(move || {
         let cancelled = || current.load(Ordering::Relaxed) != revision;
-        let mut rows = Vec::new();
-        let mut errors = Vec::new();
-        // Limit the number of simultaneous docker processes on hosts with large projects.
-        for batch in sources.chunks(4) {
-            if cancelled() {
-                return;
-            }
-            thread::scope(|scope| {
-                let workers: Vec<_> = batch
-                    .iter()
-                    .map(|(id, _, _)| {
-                        scope.spawn(|| {
-                            session.run(|| docker::logs_cancellable(id, tail, since, cancelled))
-                        })
-                    })
-                    .collect();
-                for ((_, name, point), worker) in batch.iter().zip(workers) {
-                    let result = worker.join();
-                    if cancelled() {
-                        continue;
-                    }
-                    match result {
-                        Ok(Ok(lines)) => {
-                            let mut point = *point;
-                            for line in lines {
-                                let timestamp = DateTime::parse_from_rfc3339(&line.timestamp).ok();
-                                if point.hides(timestamp) {
-                                    continue;
-                                }
-                                let stamp = timestamp
-                                    .map(|dt| {
-                                        dt.with_timezone(&Local).format("%H:%M:%S%.3f").to_string()
-                                    })
-                                    .unwrap_or_default();
-                                let severity = log_level(&line.message);
-                                rows.push((name.clone(), line, stamp, severity));
-                            }
-                        }
-                        Ok(Err(e)) => errors.push(format!("{name}: {e}")),
-                        Err(_) => errors.push(format!("{name}: failed to read logs")),
-                    }
-                }
-            });
-        }
-        if cancelled() {
+        let Some(tails::Report {
+            rows,
+            notice,
+            points,
+        }) = tails::read(&sources, cancelled, |id| {
+            session.run(|| docker::logs_cancellable(id, tail, since, cancelled))
+        })
+        else {
             return;
-        }
-        // UTC timestamps from docker logs retain all nine fractional digits.
-        rows.sort_by(|a, b| a.1.timestamp.cmp(&b.1.timestamp));
+        };
+        // The UI only swaps a changed snapshot. Avoid walking the Slint model
+        // and cloning every field on each poll (including idle containers).
+        let records = (previous.as_ref() != rows.as_slice()).then(|| Arc::from(rows));
         let _ = weak.upgrade_in_event_loop(move |ui| {
             let logs = ui.global::<LogState>();
             if revision != current.load(Ordering::Relaxed) {
@@ -617,57 +640,63 @@ fn fetch(ui: &AppWindow, reset: bool, requests: &Requests) {
             if logs.get_paused() || !logs.get_tracking() {
                 return;
             }
-            logs.set_error(errors.join("  ·  ").into());
-            let records: Vec<_> = rows
-                .into_iter()
-                .map(|(name, line, stamp, (level, end))| LogEntry {
-                    stage: 0,
-                    source: name.into(),
-                    stamp: stamp.into(),
-                    timestamp: line.timestamp.into(),
-                    stream: line.stream.into(),
-                    level: level.into(),
-                    prefix: line.message[..end].into(),
-                    message: line.message[end..].into(),
-                })
-                .collect();
-            if logs.get_records().iter().ne(records.iter().cloned()) {
-                logs.set_records(Rc::new(VecModel::from(records)).into());
+            *snapshot.lock().unwrap() = points;
+            logs.set_error(notice.into());
+            if let Some(records) = records {
+                logs.set_records(ModelRc::new(LogRows(records)));
                 filter(&logs);
             }
         });
     });
 }
 
+fn filtered_rows(records: &[LogEntry], query: &str, stream: &str) -> Arc<[LogEntry]> {
+    let query = query.to_lowercase();
+    let mut text = String::new();
+    records
+        .iter()
+        .filter(|row| {
+            if !stream.is_empty() && row.stream != stream {
+                return false;
+            }
+            if query.is_empty() {
+                return true;
+            }
+            // Preserve the original Unicode lowercasing semantics. The common
+            // ASCII case needs one reusable scratch buffer for the whole pass.
+            text.clear();
+            text.push_str(&row.prefix);
+            text.push_str(&row.message);
+            if text.is_ascii() {
+                text.make_ascii_lowercase();
+                text.contains(&query)
+            } else {
+                text.to_lowercase().contains(&query)
+            }
+        })
+        .cloned()
+        .collect()
+}
+
 fn filter(logs: &LogState<'_>) {
     let previous = logs.get_rows();
-    let query = logs.get_query().to_lowercase();
+    let query = logs.get_query();
     let stream = ["", "stdout", "stderr"][logs.get_stream_index() as usize];
-    if query.is_empty() && stream.is_empty() {
-        logs.set_rows(logs.get_records());
+    let records = logs.get_records();
+    let rows = LogRows::snapshot(&records);
+    let visible = if query.is_empty() && stream.is_empty() {
+        logs.set_rows(records);
+        rows
     } else {
-        let matches: Vec<_> = logs
-            .get_records()
-            .iter()
-            .filter(|row| {
-                (stream.is_empty() || row.stream == stream)
-                    && (query.is_empty()
-                        || if row.prefix.is_empty() {
-                            row.message.to_lowercase().contains(&query)
-                        } else {
-                            format!("{}{}", row.prefix, row.message)
-                                .to_lowercase()
-                                .contains(&query)
-                        })
-            })
-            .collect();
-        logs.set_rows(Rc::new(VecModel::from(matches)).into());
-    }
-    let longest = logs
-        .get_rows()
+        let visible = filtered_rows(&rows, &query, stream);
+        logs.set_rows(ModelRc::new(LogRows(visible.clone())));
+        visible
+    };
+    let longest = visible
         .iter()
-        .map(|r| r.message)
+        .map(|r| &r.message)
         .max_by_key(|message| message.chars().count())
+        .cloned()
         .unwrap_or_default();
     logs.set_longest(longest);
     search::refresh(logs, previous);
@@ -706,6 +735,94 @@ mod tests {
     use std::time::Duration;
 
     #[test]
+    fn unchanged_plain_output_is_not_published_and_edits_keep_blank_lines() {
+        let (initial, limited) = build_rows("a\r\n\r\nb\n", None);
+        let initial = initial.unwrap();
+        assert!(!limited);
+        assert!(build_rows("a\n\nb", Some(&initial)).0.is_none());
+        for output in ["", "a", "a\n\nb\nc", "a\nX\nb", "A\n\nb"] {
+            let update = build_rows(output, Some(&initial)).0.unwrap();
+            assert_eq!(update, build_rows(output, None).0.unwrap());
+        }
+    }
+
+    #[test]
+    fn plain_limit_notice_can_change_without_replacing_visible_rows() {
+        let full = "\n".repeat(BUILD_ROW_LIMIT);
+        let (rows, limited) = build_rows(&full, None);
+        let rows = rows.unwrap();
+        assert!(!limited);
+        assert_eq!(rows.len(), BUILD_ROW_LIMIT);
+        let overflow = format!("{full}hidden");
+        assert_eq!(build_rows(&overflow, Some(&rows)), (None, true));
+        assert_eq!(build_rows(&full, Some(&rows)), (None, false));
+    }
+
+    #[test]
+    fn polls_wait_for_search_then_resume_with_selected_ids_and_current_names() {
+        let sources = ModelRc::new(VecModel::from(vec![
+            LogSource {
+                id: "1".into(),
+                name: "old".into(),
+                selected: true,
+            },
+            LogSource {
+                id: "2".into(),
+                name: "db".into(),
+                selected: false,
+            },
+        ]));
+        let inventory =
+            [("1", "api"), ("2", "db"), ("3", "old")].map(|(id, name)| docker::Container {
+                id: id.into(),
+                name: name.into(),
+                ..Default::default()
+            });
+        let refresh = |id: &str, scanning, reason| {
+            poll_sources(&inventory, id, sources.clone(), false, scanning, reason)
+        };
+        for _ in 0..5 {
+            assert!(refresh("", true, Refresh::Periodic).is_none());
+        }
+        let resumed = refresh("", false, Refresh::Periodic).unwrap();
+        assert_eq!(resumed.len(), 3);
+        assert_eq!(resumed[0].name, "api");
+        assert!(resumed[0].selected);
+        assert!(!resumed[1].selected && !resumed[2].selected);
+        // F5 honours the existing selection while a search is running.
+        assert_eq!(refresh("", true, Refresh::Reload).unwrap(), resumed);
+        assert_eq!(refresh("1", true, Refresh::Reload).unwrap(), resumed[..1]);
+        // Opening a different container supersedes even a pending global scan.
+        let switched =
+            poll_sources(&inventory, "2", sources, true, true, Refresh::Navigate).unwrap();
+        assert_eq!(switched.len(), 1);
+        assert!(switched[0].selected);
+        assert_eq!(switched[0].id, "2");
+    }
+
+    #[test]
+    fn dropping_the_search_queue_cancels_pending_work_without_waiting_for_a_match() {
+        let jobs = Requests::default();
+        let current = jobs.revision.clone();
+        let revision = current.load(Ordering::Relaxed);
+        let (started, ready) = mpsc::channel();
+        let (release, wait) = mpsc::channel();
+        let timeout = Duration::from_secs(5);
+        let worker = jobs
+            .enqueue(move || {
+                started.send(()).unwrap();
+                wait.recv_timeout(timeout).unwrap();
+                assert_ne!(current.load(Ordering::Relaxed), revision);
+            })
+            .unwrap();
+        ready.recv_timeout(timeout).unwrap();
+        assert!(jobs.enqueue(|| panic!("stale job started")).is_none());
+        drop(jobs);
+        release.send(()).unwrap();
+        worker.join().unwrap();
+    }
+
+    #[test]
     fn clearing_uses_each_sources_last_timestamp_at_nanosecond_precision() {
         let first = DateTime::parse_from_rfc3339("2026-01-01T10:00:00.123456780Z").unwrap();
         let next = first + Duration::from_nanos(1);
@@ -735,16 +852,15 @@ mod tests {
             name: name.into(),
             selected,
         };
-        let record = |name: &str| LogEntry {
-            source: name.into(),
-            timestamp: "2026-01-01T10:00:00Z".into(),
-            ..Default::default()
-        };
         let requests = Requests::default();
-        requests.hide_history(
-            [source("a", "db", true), source("b", "worker", true)].into_iter(),
-            [record("db"), record("worker")].into_iter(),
-        );
+        for id in ["a", "b"] {
+            requests
+                .snapshot
+                .lock()
+                .unwrap()
+                .insert(id.into(), ClearPoint::default());
+        }
+        requests.hide_history();
         let updated = [source("a", "renamed", false), source("c", "worker", true)];
         assert!(requests.retain_history_points(&updated));
         {
@@ -752,7 +868,12 @@ mod tests {
             assert_eq!(points.len(), 1);
             assert!(points.contains_key("a"));
         }
-        requests.hide_history(updated.into_iter(), [record("worker")].into_iter());
+        requests
+            .snapshot
+            .lock()
+            .unwrap()
+            .insert("c".into(), ClearPoint::default());
+        requests.hide_history();
         assert_eq!(requests.cleared.borrow().len(), 2);
         assert!(requests.retain_history_points(&[source("a", "renamed", true)]));
         assert!(!requests.retain_history_points(&[]));
@@ -822,7 +943,33 @@ mod tests {
     }
 
     #[test]
+    fn filters_reuse_immutable_rows_and_preserve_prefix_unicode_and_stream() {
+        let records: Arc<[_]> = [
+            LogEntry {
+                stream: "stdout".into(),
+                prefix: "[INFO] ".into(),
+                message: "Ready".into(),
+                ..Default::default()
+            },
+            LogEntry {
+                stream: "stderr".into(),
+                message: "НЕ ГОТОВО".into(),
+                ..Default::default()
+            },
+        ]
+        .into();
+        let model = ModelRc::new(LogRows(records.clone()));
+        assert!(Arc::ptr_eq(&records, &LogRows::snapshot(&model)));
+        assert_eq!(&*filtered_rows(&records, "fo] re", ""), &records[..1]);
+        assert_eq!(&*filtered_rows(&records, "готово", "stderr"), &records[1..]);
+        assert!(filtered_rows(&records, "ready", "stderr").is_empty());
+        assert_eq!(&*filtered_rows(&records, "", "stdout"), &records[..1]);
+    }
+
+    #[test]
     fn levels_keep_structured_messages_and_ignore_incidental_words() {
+        let mut locations = LEVEL.capture_locations();
+        let mut log_level = |message: &str| log_level(message, &mut locations);
         assert_eq!(log_level("[INFO]  Listening"), ("INFO", 8));
         assert_eq!(log_level("warning: reconnecting"), ("WARN", 9));
         assert_eq!(log_level("level=debug component=api"), ("DEBUG", 0));

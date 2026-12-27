@@ -3,7 +3,7 @@ mod history;
 mod stages;
 
 use crate::{
-    AppWindow, BuildInfo, BuildState, State, View, build_info,
+    AppWindow, BuildInfo, BuildState, LogState, State, View, build_info,
     docker::{
         Build,
         build_details::{self, BuildMeta},
@@ -38,6 +38,26 @@ struct Stream {
     job: Job,
     // Coalesce intermediate snapshots even if the UI is busy.
     latest: Arc<Mutex<Option<stages::Snapshot>>>,
+    scanning: bool,
+}
+
+impl Stream {
+    fn take_detail(
+        &mut self,
+        searching: bool,
+        scanning: bool,
+        progress: impl FnOnce(&BuildSteps),
+    ) -> Option<stages::Snapshot> {
+        // Give a completed search one UI tick to show its hits before the
+        // next snapshot starts another scan. Only the newest snapshot waits.
+        let was_scanning = std::mem::replace(&mut self.scanning, scanning);
+        let mut latest = self.latest.lock().unwrap();
+        progress(&latest.as_ref()?.timing);
+        if scanning || (searching && was_scanning) {
+            return None;
+        }
+        latest.take()
+    }
 }
 
 #[derive(Default)]
@@ -54,12 +74,52 @@ pub struct Workspace {
     older: history::Older,
 }
 
+#[derive(Default)]
 struct Selection {
     build: Build,
     platform: String,
-    info: Job,
+    // Keep the token until the selection is invalidated, including after a
+    // successful load. Switching among the inspector tabs reuses the result.
+    info: Option<Job>,
     stream: Option<Stream>,
     logs: stages::Stages,
+}
+
+impl Selection {
+    fn invalidate(&mut self, build: &Build, tab: &str) {
+        self.build = build.clone();
+        self.info = None;
+        self.stream = None;
+        if !self.needs_steps(tab, true) {
+            self.logs = Default::default();
+        }
+    }
+
+    fn needs_info(&self, tab: &str, request: Request) -> bool {
+        // On error allow the next user action to retry, without polling a
+        // broken inspector or preventing the table's metadata-only lookup.
+        self.info.is_none()
+            && !matches!(request, Request::Poll)
+            && matches!(tab, "Info" | "Source" | "Error")
+    }
+
+    fn needs_steps(&self, tab: &str, refresh: bool) -> bool {
+        self.stream.is_none()
+            && (active(&self.build)
+                || (matches!(tab, "Info" | "Logs") && (refresh || !self.logs.loaded())))
+    }
+}
+
+enum Request {
+    Open,
+    Poll,
+    Refresh,
+}
+
+impl Request {
+    fn defer_logs(&self, tab: &str, scanning: bool) -> bool {
+        matches!(self, Self::Poll) && tab == "Logs" && scanning
+    }
 }
 
 pub(super) fn active(b: &Build) -> bool {
@@ -78,19 +138,28 @@ impl Workspace {
         let mut live = Vec::new();
         for b in unique_builds(builds) {
             let key = &b.ref_id;
-            if self.ambiguous.contains(key)
-                || self.detail.as_ref().is_some_and(|s| s.build.ref_id == *key)
-            {
+            let selected = self.detail.as_ref().filter(|s| s.build.ref_id == *key);
+            if self.ambiguous.contains(key) || selected.is_some_and(|s| s.info.is_some()) {
                 continue;
             }
-            if active(b) && self.live.len() + live.len() < 4 && !self.live.contains_key(key) {
+            if selected.is_none()
+                && active(b)
+                && self.live.len() + live.len() < 4
+                && !self.live.contains_key(key)
+            {
                 live.push(b);
             }
             if !self.meta.contains_key(key)
                 && !self.pending.contains_key(key)
                 && !self.failed.contains(key)
             {
-                self.queue.push_back(key.clone());
+                // Logs and History do not need the archive, but the table
+                // and related-run matching still need the basic metadata.
+                if selected.is_some() {
+                    self.queue.push_front(key.clone());
+                } else {
+                    self.queue.push_back(key.clone());
+                }
             }
         }
         live
@@ -170,7 +239,6 @@ impl Workspace {
         {
             panel.set_builders(strings(&builders));
         }
-        panel.set_loading(!self.pending.is_empty() || self.older.pending.is_some());
     }
     pub fn leave(&mut self, ui: &AppWindow) {
         self.older = Default::default();
@@ -226,19 +294,25 @@ pub fn init(ui: &AppWindow, state: &State) -> Timer {
         let mut dirty = ws.metadata_dirty;
         for (id, stream) in &ws.live {
             if let Some(snapshot) = stream.latest.lock().unwrap().take() {
-                ws.progress.insert(id.clone(), progress(&snapshot.timing));
-                dirty = true;
+                dirty |= update_progress(&mut ws.progress, id, &snapshot.timing);
             }
         }
         if let Some(sel) = ws.detail.as_mut()
-            && let Some(stream) = &sel.stream
+            && let Some(stream) = &mut sel.stream
         {
-            let latest = stream.latest.lock().unwrap().take();
+            let visible = ui.global::<View>().get_tab() == "Logs";
+            let logs = ui.global::<LogState>();
+            let latest = stream.take_detail(
+                visible && !logs.get_find_query().is_empty(),
+                visible && logs.get_scanning(),
+                |steps| {
+                    if active(&sel.build) {
+                        dirty |= update_progress(&mut ws.progress, &sel.build.ref_id, steps);
+                    }
+                },
+            );
             if let Some(snapshot) = latest {
-                ws.progress
-                    .insert(sel.build.ref_id.clone(), progress(&snapshot.timing));
                 sel.logs.apply(&ui, Ok(snapshot));
-                dirty = true;
             }
         }
         if second.elapsed() >= Duration::from_secs(1) && d.builds.iter().any(active) {
@@ -270,13 +344,23 @@ fn render(ui: &AppWindow, d: &mut Data) {
     history::update(ui, d);
 }
 
-fn progress(s: &BuildSteps) -> (usize, usize, usize) {
-    (s.completed, s.steps.len(), s.cached)
+// Repeated vertex events and log messages can change the inspector without
+// changing the three counters in the list. Elapsed time has its own clock.
+fn update_progress(
+    progress: &mut HashMap<String, (usize, usize, usize)>,
+    key: &str,
+    steps: &BuildSteps,
+) -> bool {
+    let counts = (steps.completed, steps.steps.len(), steps.cached);
+    if progress.get(key) == Some(&counts) {
+        return false;
+    }
+    progress.insert(key.to_owned(), counts);
+    true
 }
 
 fn load_info(ui: &AppWindow, state: &State, item: &mut Selection) {
-    item.info = Job::default();
-    let stop = item.info.0.clone();
+    let stop = item.info.insert(Job::default()).0.clone();
     let cancelled = stop.clone();
     let key = item.build.ref_id.clone();
     let selected = key.clone();
@@ -299,9 +383,17 @@ fn load_info(ui: &AppWindow, state: &State, item: &mut Selection) {
                     d.workspace.meta.insert(selected, details.meta);
                     render(ui, &mut d);
                 }
-                Err(e) => ui
-                    .global::<BuildInfo>()
-                    .set_notice(format!("Build information unavailable · {e}").into()),
+                Err(e) => {
+                    if let Some(sel) = d.workspace.detail.as_mut() {
+                        sel.info = None;
+                    }
+                    ui.global::<BuildInfo>()
+                        .set_notice(format!("Build information unavailable · {e}").into());
+                    if ui.global::<View>().get_tab() == "History" {
+                        watch(ui, &data, &mut d);
+                        history::update(ui, &d);
+                    }
+                }
             }
         },
     );
@@ -313,13 +405,14 @@ fn stream(ui: &AppWindow, state: &State, build: Build, detail: bool) -> Stream {
     let stop = stream.job.0.clone();
     let cancelled = stop.clone();
     let key = build.ref_id.clone();
+    let running = active(&build);
     let state = state.clone();
     work(
         ui,
         move || {
             build_steps::read(
                 &build,
-                active(&build),
+                running,
                 detail,
                 || cancelled.load(Ordering::Acquire),
                 |s| {
@@ -335,11 +428,11 @@ fn stream(ui: &AppWindow, state: &State, build: Build, detail: bool) -> Stream {
             }
             let mut d = state.borrow_mut();
             let w = &mut d.workspace;
-            if let Ok(snapshot) = &result
-                && !snapshot.timing.steps.is_empty()
-            {
-                w.progress.insert(key.clone(), progress(&snapshot.timing));
-            }
+            let dirty = running
+                && result.as_ref().is_ok_and(|snapshot| {
+                    !snapshot.timing.steps.is_empty()
+                        && update_progress(&mut w.progress, &key, &snapshot.timing)
+                });
             if detail {
                 if let Some(sel) = w.detail.as_mut() {
                     sel.stream = None;
@@ -348,7 +441,9 @@ fn stream(ui: &AppWindow, state: &State, build: Build, detail: bool) -> Stream {
             } else {
                 w.live.remove(&key);
             }
-            render(ui, &mut d);
+            if detail || dirty {
+                render(ui, &mut d);
+            }
         },
     );
     stream
@@ -414,7 +509,12 @@ pub fn inventory(ui: &AppWindow, state: &State, force: bool) {
             w.close(ui);
         }
     } else if let Some(b) = current {
-        select(ui, state, w, &b, force);
+        let request = if force {
+            Request::Refresh
+        } else {
+            Request::Poll
+        };
+        select(ui, state, w, &b, request);
     }
     watch(ui, state, &mut d);
     if force && ui.global::<View>().get_tab() == "History" {
@@ -432,17 +532,18 @@ fn watch(ui: &AppWindow, state: &State, d: &mut Data) {
     enrich(ui, state, w);
 }
 
-fn select(ui: &AppWindow, state: &State, w: &mut Workspace, b: &Build, force: bool) {
+fn select(ui: &AppWindow, state: &State, w: &mut Workspace, b: &Build, request: Request) {
     let v = ui.global::<View>();
     let key = &b.ref_id;
     let new = w.detail.as_ref().is_none_or(|s| s.build.ref_id != *key);
-    let changed = w
-        .detail
-        .as_ref()
-        .is_some_and(|s| s.build.status != b.status || s.build.completed != b.completed);
-    if new || changed || force {
+    let changed = w.detail.as_ref().is_some_and(|s| {
+        s.build.status != b.status
+            || s.build.completed != b.completed
+            || s.build.created != b.created
+    });
+    let refresh = changed || matches!(request, Request::Refresh);
+    if new || refresh {
         w.live.remove(key);
-        w.pending.remove(key);
         v.set_detail(b.name.as_str().into());
         v.set_detail_id(key.rsplit('/').next().unwrap_or(key).into());
         let source = if failed(b) { "Error" } else { "Source" };
@@ -454,26 +555,43 @@ fn select(ui: &AppWindow, state: &State, w: &mut Workspace, b: &Build, force: bo
             w.close(ui);
             w.detail = Some(Selection {
                 build: b.clone(),
-                platform: String::new(),
-                info: Job::default(),
-                stream: None,
-                logs: Default::default(),
+                ..Default::default()
             });
+        } else if let Some(sel) = w.detail.as_mut() {
+            let tab = v.get_tab();
+            sel.invalidate(b, &tab);
+            if tab != "Logs" {
+                stages::reset(ui);
+            }
+            w.pending.remove(key);
+            if changed || tab == "History" {
+                w.meta.remove(key);
+                w.failed.remove(key);
+            }
+            build_info::clear(ui);
         }
-        let sel = w.detail.as_mut().unwrap();
-        sel.build = b.clone();
+    }
+    let tab = v.get_tab();
+    let sel = w.detail.as_mut().unwrap();
+    let request = if new || changed {
+        Request::Open
+    } else {
+        request
+    };
+    // Guard both restarting the structured stream and polling plain logs
+    // in Stages::open. Explicit refreshes and tab changes still take effect.
+    if request.defer_logs(&tab, ui.global::<LogState>().get_scanning()) {
+        return;
+    }
+    if sel.needs_info(&tab, request) {
+        w.pending.remove(key);
         load_info(ui, state, sel);
-        sel.stream = Some(stream(ui, state, b.clone(), true));
-    } else if active(b)
-        && let Some(sel) = w.detail.as_mut()
-        && sel.stream.is_none()
-    {
+    }
+    if sel.needs_steps(&tab, refresh) {
         sel.stream = Some(stream(ui, state, b.clone(), true));
     }
-    if v.get_tab() == "Logs"
-        && let Some(sel) = w.detail.as_mut()
-    {
-        sel.logs.open(ui, key, !new && active(b), force || changed);
+    if tab == "Logs" {
+        sel.logs.open(ui, key, !new && active(b), refresh);
     }
 }
 
@@ -512,7 +630,7 @@ pub fn tab(ui: &AppWindow, state: &State) {
     } = &mut *d;
     let key = ui.global::<View>().get_detail_key();
     if let Some(b) = w.find(builds, &key) {
-        select(ui, state, w, &b, false);
+        select(ui, state, w, &b, Request::Open);
         if ui.global::<View>().get_tab() == "History" {
             history::load(ui, state, &mut d, false);
         } else {
@@ -533,6 +651,133 @@ mod tests {
             status: "Running".into(),
             ..Default::default()
         }
+    }
+
+    #[test]
+    fn finished_runs_load_only_the_data_used_by_each_tab() {
+        let mut item = Selection::default();
+        item.build.status = "Completed".into();
+        for tab in ["History", "Inspect", "Logs"] {
+            assert!(!item.needs_info(tab, Request::Open));
+            assert_eq!(item.needs_steps(tab, false), tab == "Logs");
+        }
+        for tab in ["Info", "Source", "Error"] {
+            assert!(item.needs_info(tab, Request::Open));
+            assert_eq!(item.needs_steps(tab, false), tab == "Info");
+        }
+        item.info = Some(Job::default());
+        item.logs.steps = Some(stages::Snapshot::new(BuildSteps::default(), true));
+        assert!(!item.needs_info("Source", Request::Open));
+        assert!(!item.needs_steps("Logs", false));
+        assert!(item.needs_steps("Logs", true));
+        item.invalidate(&item.build.clone(), "History");
+        assert!(item.needs_info("Info", Request::Refresh));
+        assert!(item.needs_steps("Info", false));
+    }
+
+    #[test]
+    fn selected_logs_reuse_metadata_and_keep_one_live_stream() {
+        let builds = [running(0), running(1)];
+        let mut ws = Workspace::default();
+        let mut item = Selection {
+            build: builds[1].clone(),
+            ..Default::default()
+        };
+        assert!(item.needs_steps("Logs", false));
+        item.stream = Some(Stream::default());
+        assert!(!item.needs_steps("Info", false));
+        let cancelled = item.stream.as_ref().unwrap().job.0.clone();
+        ws.detail = Some(item);
+        assert_eq!(ws.schedule(&builds), [&builds[0]]);
+        let (key, _) = ws.next_inspect().unwrap();
+        assert_eq!(key, builds[1].ref_id);
+        ws.finish_inspect(key.clone(), Some(BuildMeta::default()));
+        ws.schedule(&builds);
+        assert!(!ws.queue.contains(&key));
+        let completed = Build {
+            status: "Completed".into(),
+            ..builds[1].clone()
+        };
+        let item = ws.detail.as_mut().unwrap();
+        item.invalidate(&completed, "Logs");
+        assert!(cancelled.load(Ordering::Acquire));
+        assert!(item.needs_steps("Logs", true));
+        assert!(!item.needs_info("Logs", Request::Open));
+    }
+
+    #[test]
+    fn failed_details_can_retry_without_repeating_on_every_poll() {
+        let builds = [running(1)];
+        let mut ws = Workspace {
+            detail: Some(Selection {
+                build: builds[0].clone(),
+                info: Some(Job::default()),
+                ..Default::default()
+            }),
+            ..Default::default()
+        };
+        ws.schedule(&builds);
+        assert!(ws.next_inspect().is_none());
+        let sel = ws.detail.as_mut().unwrap();
+        sel.info = None;
+        assert!(!sel.needs_info("Info", Request::Poll));
+        assert!(sel.needs_info("Info", Request::Open));
+        assert!(sel.needs_info("Source", Request::Refresh));
+        ws.schedule(&builds);
+        assert_eq!(ws.next_inspect().unwrap().0, builds[0].ref_id);
+    }
+
+    #[test]
+    fn progress_only_invalidates_the_table_when_counters_change() {
+        let mut progress = HashMap::new();
+        let mut steps = BuildSteps::default();
+        steps.steps.push(Default::default());
+        assert!(update_progress(&mut progress, "a", &steps));
+        steps.elapsed = Some(1.);
+        steps.steps[0].lines.push(Default::default());
+        assert!(!update_progress(&mut progress, "a", &steps));
+        steps.completed += 1;
+        assert!(update_progress(&mut progress, "a", &steps));
+        steps.cached += 1;
+        assert!(update_progress(&mut progress, "a", &steps));
+        steps.steps.push(Default::default());
+        assert!(update_progress(&mut progress, "a", &steps));
+        assert!(update_progress(&mut progress, "b", &steps));
+    }
+
+    #[test]
+    fn a_slow_search_keeps_the_latest_snapshot_and_reports_progress() {
+        let mut stream = Stream::default();
+        for completed in 1..=5 {
+            let steps = BuildSteps {
+                completed,
+                ..Default::default()
+            };
+            *stream.latest.lock().unwrap() = Some(stages::Snapshot::new(steps, true));
+            let mut seen = 0;
+            assert!(
+                stream
+                    .take_detail(true, true, |s| seen = s.completed)
+                    .is_none()
+            );
+            assert_eq!(seen, completed);
+        }
+        assert!(stream.take_detail(true, false, |_| {}).is_none());
+        let latest = stream.take_detail(true, false, |_| {}).unwrap();
+        assert_eq!(latest.timing.completed, 5);
+        assert!(stream.latest.lock().unwrap().is_none());
+        *stream.latest.lock().unwrap() = Some(latest);
+        assert!(stream.take_detail(true, true, |_| {}).is_none());
+        assert!(stream.take_detail(false, false, |_| {}).is_some());
+    }
+
+    #[test]
+    fn a_search_only_defers_automatic_polls_of_open_logs() {
+        assert!(Request::Poll.defer_logs("Logs", true));
+        assert!(!Request::Poll.defer_logs("Logs", false));
+        assert!(!Request::Poll.defer_logs("Info", true));
+        assert!(!Request::Open.defer_logs("Logs", true));
+        assert!(!Request::Refresh.defer_logs("Logs", true));
     }
 
     #[test]
@@ -567,10 +812,8 @@ mod tests {
         let mut w = Workspace {
             detail: Some(Selection {
                 build: builds[2].clone(),
-                platform: String::new(),
-                info: Job::default(),
-                stream: None,
-                logs: Default::default(),
+                info: Some(Job::default()),
+                ..Default::default()
             }),
             ..Default::default()
         };

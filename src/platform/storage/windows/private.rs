@@ -190,10 +190,26 @@ pub(super) fn file(path: &Path, extra_access: u32, sharing: u32, flags: u32) -> 
                 }
                 File::from_raw_handle(handle)
             };
-            verify(&file, user)?;
-            Ok(file)
+            let result = verify(&file, user);
+            checked_file(file, result)
         },
     )
+}
+
+fn checked_file(file: File, verification: io::Result<()>) -> io::Result<File> {
+    if let Err(error) = verification {
+        // A name-based retry could delete a replacement after the handle closes.
+        if let Err(cleanup) = super::delete_on_close(&file) {
+            return Err(io::Error::new(
+                error.kind(),
+                format!(
+                    "{error}. Could not remove the empty file ({cleanup}). Remove it before retrying."
+                ),
+            ));
+        }
+        return Err(error);
+    }
+    Ok(file)
 }
 
 pub(super) fn directory(path: &Path, create: bool) -> io::Result<File> {
@@ -227,4 +243,47 @@ pub(super) fn directory(path: &Path, create: bool) -> io::Result<File> {
         verify(&file, user)?;
         Ok(file)
     })
+}
+
+#[cfg(test)]
+mod tests {
+    use super::*;
+    use crate::platform::storage::provider;
+
+    #[test]
+    fn failed_export_check_removes_only_the_new_file_and_allows_retry() -> io::Result<()> {
+        let dir = tempfile::tempdir()?;
+        for archive in [false, true] {
+            let path = dir
+                .path()
+                .join(if archive { "archive.tar" } else { "test.log" });
+            let create = || {
+                if archive {
+                    provider().create_archive(&path)
+                } else {
+                    provider().create_log(&path)
+                }
+            };
+            let denied = io::Error::from(io::ErrorKind::PermissionDenied);
+            let error = checked_file(create()?, Err(denied)).unwrap_err();
+            assert_eq!(error.kind(), io::ErrorKind::PermissionDenied);
+            assert!(!path.try_exists()?);
+            drop(create()?);
+            std::fs::write(&path, b"keep")?;
+            assert!(create().is_err());
+            assert_eq!(std::fs::read(&path)?, b"keep");
+        }
+        Ok(())
+    }
+
+    #[test]
+    fn failed_check_without_delete_access_reports_the_empty_file() -> io::Result<()> {
+        let dir = tempfile::tempdir()?;
+        let path = dir.path().join("test.log");
+        let denied = io::Error::from(io::ErrorKind::PermissionDenied);
+        let error = checked_file(file(&path, 0, 0, 0)?, Err(denied)).unwrap_err();
+        assert!(error.to_string().contains("empty file"));
+        assert_eq!(path.metadata()?.len(), 0);
+        Ok(())
+    }
 }

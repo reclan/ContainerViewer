@@ -1,5 +1,5 @@
 use crate::{
-    AppWindow, Refresh, State, View, details, docker, logs, notice, persist, refresh,
+    AppWindow, Refresh, State, View, details, docker, logs, notice, refresh,
     resources::{bytes, image_ref, model, short, strings},
     set_page, work,
 };
@@ -38,6 +38,7 @@ pub fn tab(ui: &AppWindow, state: &State, tab: &str) {
             ui,
             &state.borrow().containers,
             view.get_detail_key().as_str(),
+            Refresh::Navigate,
         );
     } else if tab != "Logs" {
         logs::deactivate(ui);
@@ -703,7 +704,7 @@ pub fn submit(ui: &AppWindow, state: &State) {
     let input = v.get_input().trim().to_owned();
     match kind.as_str() {
         "settings" => {
-            persist(ui);
+            v.invoke_persist();
             v.set_dialog("".into());
             state.borrow_mut().render(ui);
         }

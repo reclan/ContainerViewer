@@ -296,10 +296,14 @@ fn charts(history: &History, elapsed: Option<i64>) -> Vec<Metric> {
     rows
 }
 
+pub fn max_gap(interval: i32) -> Duration {
+    Duration::from_secs((interval.max(5) as u64) * 2 + 2)
+}
+
 pub fn record(ui: &AppWindow, stats: &HashMap<String, Stats>) {
     let view = ui.global::<View>();
     let time = Instant::now();
-    let max_gap = Duration::from_secs((view.get_interval().max(5) * 2 + 2) as u64);
+    let max_gap = max_gap(view.get_interval());
     HISTORIES.with_borrow_mut(|histories| {
         histories.retain(|key, _| stats.contains_key(key));
         for (id, item) in stats {

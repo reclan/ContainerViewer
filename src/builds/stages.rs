@@ -138,6 +138,10 @@ pub(super) fn init(ui: &AppWindow, state: &State) {
 }
 
 impl Stages {
+    pub(super) fn loaded(&self) -> bool {
+        self.steps.is_some() || self.unavailable
+    }
+
     pub fn apply(&mut self, ui: &AppWindow, result: anyhow::Result<Snapshot>) {
         match result {
             Ok(s) if !s.timing.steps.is_empty() => {
