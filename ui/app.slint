@@ -12,7 +12,7 @@ import { SettingsPanel } from "settings.slint";
 import { ZoomPicker } from "zoom.slint";
 import { ContextPicker } from "contexts.slint";
 import { Logs, LogState } from "logs.slint";
-import { DiskUsage, DiskState } from "disk.slint";
+import { DiskUsage, DiskState, CleanupDialog } from "disk.slint";
 export { Theme }
 export { BuildState, BuildRun, StageRow } from "builds.slint";
 export { BuildInfo, BuildField, BuildSegment, BuildLine } from "build-info.slint";
@@ -144,6 +144,7 @@ export component AppWindow inherits Window {
                     icon: @image-url("icons/x.svg"); tip: "Dismiss"; clicked => { View.notice = ""; } }
             }
         }
+        if View.page == 5 && DiskState.stage != 0: CleanupDialog { status-height: status.height; }
         if View.dialog == "contexts": ContextPicker { anchor: status.context-x; }
         if View.zoom-feedback && View.notice == "" && View.dialog == "" && DiskState.stage == 0: Rectangle {
             x: clamp(status.zoom-x - self.width, 8px, root.width - self.width - 8px);

@@ -4,7 +4,8 @@ import { Theme } from "theme.slint";
 import { View } from "state.slint";
 import { Field, Check } from "controls.slint";
 
-import { ToolButton, DisplayOption } from "log-controls.slint";
+import { PanelSurface, PanelToggle } from "panels.slint";
+import { ToolButton } from "log-controls.slint";
 
 export struct LogHit { row: int, start: int, end: int, run: int }
 export struct LogRun { start: int, end: int }
@@ -739,21 +740,36 @@ export component Logs inherits Rectangle {
                     tip: "Display options";
                     clicked => { options.show(); }
                     options := PopupWindow {
-                        x: -188px; y: rail.flat ? -70px : 0px;
-                        width: 182px; height: LogState.build ? 40px : 68px;
+                        x: -188px; y: rail.flat ? -self.height - 3px : 0px;
+                        width: 182px; height: LogState.build ? 40px : 72px;
                         close-policy: close-on-click-outside;
-                        ToolSurface {
-                            VerticalLayout {
-                                padding: 6px;
-                                if !LogState.build: DisplayOption {
-                                    label: "Show timestamps";
-                                    checked: LogState.timestamps;
-                                    clicked => { LogState.timestamps = !LogState.timestamps; root.align-feed(); }
+                        PanelSurface {
+                            FocusScope {
+                                init => { self.focus(); }
+                                capture-key-pressed(e) => {
+                                    if e.text == Key.Escape { options.close(); return accept; }
+                                    if e.text == Key.Tab || e.text == Key.Backtab {
+                                        let back = e.modifiers.shift || e.text == Key.Backtab;
+                                        if LogState.build || timestamps.has-focus || (back && !wrap-lines.has-focus) {
+                                            wrap-lines.focus();
+                                        }
+                                        else { timestamps.focus(); }
+                                        return accept;
+                                    }
+                                    reject
                                 }
-                                DisplayOption {
-                                    label: "Wrap lines";
-                                    checked: LogState.wrap;
-                                    clicked => { LogState.wrap = !LogState.wrap; root.align-feed(); }
+                                VerticalLayout {
+                                    padding-top: 4px; padding-bottom: 4px;
+                                    timestamps := PanelToggle {
+                                        visible: !LogState.build; enabled: !LogState.build;
+                                        height: LogState.build ? 0px : 32px;
+                                        label: "Show timestamps"; checked: LogState.timestamps;
+                                        toggle => { LogState.timestamps = !LogState.timestamps; root.align-feed(); }
+                                    }
+                                    wrap-lines := PanelToggle {
+                                        label: "Wrap lines"; checked: LogState.wrap;
+                                        toggle => { LogState.wrap = !LogState.wrap; root.align-feed(); }
+                                    }
                                 }
                             }
                         }

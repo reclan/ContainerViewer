@@ -1,13 +1,7 @@
 import { Theme } from "theme.slint";
 import { View } from "state.slint";
-import { Button, Check, Glyph, Label } from "controls.slint";
-
-component SettingRow inherits HorizontalLayout {
-    height: 32px;
-    padding-left: 12px; padding-right: 12px;
-    cross-axis-alignment: center;
-    spacing: 8px;
-}
+import { Glyph, Label } from "controls.slint";
+import { PanelSurface, PanelRow, PanelToggle, PanelHeader, PanelFooter, PanelButton } from "panels.slint";
 
 component Choice inherits Rectangle {
     in property <string> name;
@@ -106,23 +100,6 @@ component EngineRow inherits HorizontalLayout {
     }
 }
 
-component Action inherits Button {
-    width: 64px; height: 25px;
-    border-radius: 4px; inset: 6px; label-size: 11.5px;
-    forward-focus: keys;
-    out property <bool> has-focus: keys.has-focus;
-    border-color: keys.has-focus ? (root.primary ? white : Theme.accent) : Theme.line;
-    border-width: keys.has-focus || !root.primary ? 1px : 0px;
-    keys := FocusScope {
-        // The inherited Button handles pointer input, including the first press.
-        focus-on-click: false;
-        key-pressed(e) => {
-            if e.text == Key.Return || e.text == Key.Space { root.clicked(); return accept; }
-            reject
-        }
-    }
-}
-
 export component SettingsPanel inherits FocusScope {
     in property <length> sidebar-width;
     in property <length> sidebar-top;
@@ -168,30 +145,18 @@ export component SettingsPanel inherits FocusScope {
     }
 
     TouchArea { clicked => { View.dialog = ""; } scroll-event(_) => { accept } }
-    Rectangle {
+    PanelSurface {
         x: root.sidebar-width + 4px;
         y: root.compact ? root.sidebar-bottom - self.height - 4px : root.sidebar-top + 4px;
         width: 344px; height: content.preferred-height;
-        background: Theme.panel; border-width: 1px; border-color: Theme.line; border-radius: 5px;
-        drop-shadow-color: Theme.dark ? #0009 : #10192830;
-        drop-shadow-blur: 14px; drop-shadow-offset-y: 3px;
         accessible-role: form; accessible-label: "Settings";
-        TouchArea {}
         content := VerticalLayout {
             padding: 1px;
-            SettingRow {
-                padding-right: 5px;
-                Label { text: "Settings"; font-weight: 600; font-size: 12.5px; horizontal-stretch: 1; }
-                Button {
-                    flat: true; icon: @image-url("icons/x.svg"); tip: "Close · Esc";
-                    width: 22px; height: 22px; size: 13px; inset: 4px;
-                    clicked => { View.dialog = ""; }
-                }
-            }
+            PanelHeader { title: "Settings"; close => { View.dialog = ""; } }
             Rectangle { height: 1px; background: Theme.line; }
             VerticalLayout {
                 padding-top: 6px; padding-bottom: 5px;
-                SettingRow {
+                PanelRow {
                     Label { text: appearance.name; font-size: 12px; horizontal-stretch: 1; }
                     appearance := Choice {
                         name: "Theme"; options: ["Light", "Dark"];
@@ -200,7 +165,7 @@ export component SettingsPanel inherits FocusScope {
                         choose(i) => { root.dark = i == 1; }
                     }
                 }
-                SettingRow {
+                PanelRow {
                     Label { text: refresh.name; font-size: 12px; horizontal-stretch: 1; }
                     refresh := Choice {
                         name: "Auto-refresh"; icon: @image-url("icons/clock.svg");
@@ -210,29 +175,16 @@ export component SettingsPanel inherits FocusScope {
                         choose(i) => { root.interval = root.seconds[i]; }
                     }
                 }
-                grouping := FocusScope {
-                    height: 32px;
-                    key-pressed(e) => {
-                        if e.text == Key.Return || e.text == Key.Space { root.grouped = !root.grouped; return accept; }
-                        reject
-                    }
-                    SettingRow {
-                        Label {
-                            text: "Group containers by Compose project"; font-size: 12px; horizontal-stretch: 1;
-                            color: grouping.has-focus ? Theme.accent : Theme.text;
-                            TouchArea { clicked => { root.grouped = !root.grouped; } }
-                        }
-                        Check {
-                            checked: root.grouped; accessible-label: "Group containers by Compose project";
-                            clicked => { root.grouped = !root.grouped; }
-                        }
-                    }
+                grouping := PanelToggle {
+                    label: "Group containers by Compose project";
+                    checked: root.grouped;
+                    toggle => { root.grouped = !root.grouped; }
                 }
             }
             Rectangle { height: 1px; background: Theme.line; }
             VerticalLayout {
                 padding-bottom: 8px;
-                SettingRow {
+                PanelRow {
                     Label {
                         text: "DOCKER ENGINE"; font-size: 10.5px; font-weight: 600;
                         letter-spacing: 0.42px; color: Theme.muted; horizontal-stretch: 1;
@@ -252,11 +204,10 @@ export component SettingsPanel inherits FocusScope {
                 EngineRow { label: "Resources"; value: View.online == 1 ? View.engine-capacity : ""; }
             }
             Rectangle { height: 1px; background: Theme.line; }
-            SettingRow {
-                height: 42px; spacing: 6px;
+            PanelFooter {
                 Rectangle { horizontal-stretch: 1; }
-                cancel-key := Action { label: "Cancel"; clicked => { View.dialog = ""; } }
-                save-key := Action { label: "Save"; primary: true; clicked => { root.save(); } }
+                cancel-key := PanelButton { label: "Cancel"; clicked => { View.dialog = ""; } }
+                save-key := PanelButton { label: "Save"; primary: true; clicked => { root.save(); } }
             }
         }
     }
