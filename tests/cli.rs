@@ -8,11 +8,11 @@ use std::{
     os::unix::fs::{DirBuilderExt, PermissionsExt},
     path::PathBuf,
     process::Command,
-    time::{SystemTime, UNIX_EPOCH},
+    time::{Duration, Instant, SystemTime, UNIX_EPOCH},
 };
 
-// Shell builtins only. Record NUL-delimited arguments so whitespace, empty
-// arguments, and values that look like flags can be checked byte for byte.
+// Only shell builtins and /bin/sleep. Record NUL-delimited arguments so
+// whitespace, empty arguments, and flag-like values can be checked byte for byte.
 const FAKE: &str = r#"#!/bin/sh
 set -eu
 printf '%s\000' "$@" >> argv
@@ -74,6 +74,33 @@ if [ "$CONTAINER_VIEWER_CLI_TEST" = "image_usage_reuses_reported_counts_across_t
     printf '%s\n' '{"ID":"sha256:abc","Tag":"one","Containers":"N/A"}' \
         '{"ID":"sha256:abc","Tag":"two","Containers":2}' \
         '{"ID":"sha256:def","Containers":0}'
+    exit 0
+fi
+if [ "$CONTAINER_VIEWER_CLI_TEST" = "volume_preview_precedes_mounts_and_supersedes_pending_count" ]; then
+    wait_for_preview() {
+        attempts=0
+        while [ ! -f preview ]; do
+            [ "$attempts" -lt 150 ] || exit 9
+            /bin/sleep 0.02
+            attempts=$((attempts + 1))
+        done
+    }
+    case "$1 $2" in
+        'info --format') printf '{"ServerVersion":"28"}\n' ;;
+        'volume ls')
+            if [ ! -f counting ]; then
+                : > counting
+                wait_for_preview
+                printf 'gone\n'
+            fi
+            printf 'db\n' ;;
+        'volume inspect') printf '%s\n' '[{"Name":"db","Driver":"local","CreatedAt":"2026-01-02T03:04:05Z","Mountpoint":"/db","Scope":"local","Labels":{"com.docker.compose.project":"app"}}]' ;;
+        'container ls') printf 'abc Exited (0)\n' ;;
+        'container inspect')
+            wait_for_preview
+            printf '%s\n' '[{"Id":"abc","Name":"/worker","Mounts":[{"Type":"volume","Name":"db"}]}]' ;;
+        *) exit 9 ;;
+    esac
     exit 0
 fi
 if [ "$CONTAINER_VIEWER_CLI_TEST" = "volume_usage_checks_unknown_links_against_stopped_containers" ]; then
@@ -336,6 +363,48 @@ fn volume_inventory_survives_unavailable_disk_usage() {
             "abc",
         ]);
     });
+}
+
+#[test]
+fn volume_preview_precedes_mounts_and_supersedes_pending_count() {
+    isolated(
+        "volume_preview_precedes_mounts_and_supersedes_pending_count",
+        || {
+            let sidebar = std::thread::spawn(docker::info);
+            let started = Instant::now();
+            while !std::path::Path::new("counting").exists() {
+                assert!(started.elapsed() < Duration::from_secs(3));
+                std::thread::sleep(Duration::from_millis(10));
+            }
+            let mut expected = docker::Volume {
+                name: "db".into(),
+                driver: "local".into(),
+                created: "2026-01-02T03:04:05Z".into(),
+                mountpoint: "/db".into(),
+                scope: "local".into(),
+                project: "app".into(),
+                ..Default::default()
+            };
+            let inventory = docker::volume_inventory_with_preview(|preview| {
+                assert_eq!(preview, std::slice::from_ref(&expected));
+                assert!(!preview[0].batch_removable());
+                fs::write("preview", "").unwrap();
+            })
+            .unwrap();
+            expected.links = Some(1);
+            expected.mounted_by = "worker".into();
+            assert_eq!(inventory, [expected]);
+            assert_eq!(sidebar.join().unwrap().unwrap().volume_count, Some(1));
+            assert_eq!(docker::info().unwrap().volume_count, Some(1));
+            let calls = fs::read_to_string("argv").unwrap();
+            assert_eq!(calls.matches("volume\0ls\0").count(), 2);
+            assert_eq!(calls.matches("volume\0inspect\0").count(), 1);
+            assert_eq!(calls.matches("container\0ls\0").count(), 1);
+            assert_eq!(calls.matches("container\0inspect\0").count(), 1);
+            assert!(!calls.contains("system\0df\0"));
+            fs::remove_file("argv").unwrap();
+        },
+    );
 }
 
 #[test]

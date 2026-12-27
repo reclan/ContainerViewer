@@ -1,6 +1,6 @@
 [package]
 name = "container-viewer"
-version = "0.1.10"
+version = "0.1.11"
 license = "GPL-3.0-only"
 edition = "2024"
 # Linux minimum. Windows requires Rust 1.100 for ChildExt (checked by build.rs).
@@ -13,6 +13,7 @@ anyhow = "1"
 base64 = "0.23"
 flate2 = "1"
 tar = { version = "0.4", default-features = false }
+async-channel = "2"
 blocking = "1"
 chrono = "0.4"
 regex = "1"
