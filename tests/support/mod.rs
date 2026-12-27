@@ -7,7 +7,7 @@ pub fn inventory() {
     assert!(docker::local_endpoint(&info.endpoint));
     let containers = docker::containers().expect("containers");
     docker::stats().expect("stats");
-    if let Some(first) = containers.first() {
+    if let Some(first) = containers.iter().find(|c| !c.logging_disabled()) {
         docker::logs(&first.id, 10, "").expect("logs");
     }
     docker::images().expect("images");

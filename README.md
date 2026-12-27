@@ -1,6 +1,6 @@
 # ContainerViewer
 
-[Русский](README.ru.md) · [User guide](docs/guide.md) · [Downloads and release notes](https://github.com/reclan/ContainerViewer/releases/tag/v0.1.14)
+[Русский](README.ru.md) · [User guide](docs/guide.md) · [Downloads and release notes](https://github.com/reclan/ContainerViewer/releases/tag/v0.1.15)
 
 ContainerViewer is a native Docker client for Linux, Windows and macOS. Inspect a Compose service, follow a request across container logs or find the slowest step in a build.
 
@@ -8,23 +8,23 @@ It uses your Docker CLI and works with local and remote engines. Docker Desktop 
 
 ![Containers on Linux with Compose groups and a search in the API logs](docs/screenshots/containers.png)
 
-## Download 0.1.14
+## Download 0.1.15
 
 Choose the package for your desktop, even if Docker runs elsewhere. You need the Docker CLI and access to a running engine.
 
 | System | Download | Installation and requirements |
 | --- | --- | --- |
-| macOS 13+, Apple Silicon or Intel | [Universal DMG](https://github.com/reclan/ContainerViewer/releases/download/v0.1.14/container-viewer_0.1.14_universal.dmg) | Drag **ContainerViewer** to **Applications**. |
-| Windows 10 or 11, x64 | [Windows installer](https://github.com/reclan/ContainerViewer/releases/download/v0.1.14/container-viewer_0.1.14_x64_setup.exe) | Run the installer, then open **ContainerViewer** from Start. |
-| Ubuntu or Debian, Intel or AMD x64 | [DEB · amd64](https://github.com/reclan/ContainerViewer/releases/download/v0.1.14/container-viewer_0.1.14_amd64.deb) | Requires glibc 2.35 or later. |
-| Ubuntu or Debian, ARM64, including DGX Spark | [DEB · arm64](https://github.com/reclan/ContainerViewer/releases/download/v0.1.14/container-viewer_0.1.14_arm64.deb) | Requires glibc 2.39 or later. |
+| macOS 13+, Apple Silicon or Intel | [Universal DMG](https://github.com/reclan/ContainerViewer/releases/download/v0.1.15/container-viewer_0.1.15_universal.dmg) | Drag **ContainerViewer** to **Applications**. |
+| Windows 10 or 11, x64 | [Windows installer](https://github.com/reclan/ContainerViewer/releases/download/v0.1.15/container-viewer_0.1.15_x64_setup.exe) | Run the installer, then open **ContainerViewer** from Start. |
+| Ubuntu or Debian, Intel or AMD x64 | [DEB · amd64](https://github.com/reclan/ContainerViewer/releases/download/v0.1.15/container-viewer_0.1.15_amd64.deb) | Requires glibc 2.35 or later. |
+| Ubuntu or Debian, ARM64, including DGX Spark | [DEB · arm64](https://github.com/reclan/ContainerViewer/releases/download/v0.1.15/container-viewer_0.1.15_arm64.deb) | Requires glibc 2.39 or later. |
 
 **On a Mac**, the app may be blocked on first launch. It has an ad hoc signature and no Apple notarization. See the [macOS guide](docs/guide.md#macos).
 
 **On Linux**, run these commands from the download directory.
 
 ```sh
-sudo apt install "./container-viewer_0.1.14_$(dpkg --print-architecture).deb"
+sudo apt install "./container-viewer_0.1.15_$(dpkg --print-architecture).deb"
 container-viewer
 ```
 
@@ -86,11 +86,11 @@ Docker estimates how much space cleanup will free. Check the selected context an
 ContainerViewer is written in Rust with Slint.
 
 - [User guide](docs/guide.md) · [Build data and timing](docs/builds.md)
-- Build from source on [Linux](docs/guide.md#building-from-source), [Windows](https://github.com/reclan/ContainerViewer/blob/v0.1.14/packaging/windows/README.md) or [macOS](https://github.com/reclan/ContainerViewer/blob/v0.1.14/packaging/macos/README.md)
-- [Platform adapters](https://github.com/reclan/ContainerViewer/blob/v0.1.14/docs/providers.md) · [Known issues](https://github.com/reclan/ContainerViewer/blob/v0.1.14/docs/technical-debt.md)
+- Build from source on [Linux](docs/guide.md#building-from-source), [Windows](https://github.com/reclan/ContainerViewer/blob/v0.1.15/packaging/windows/README.md) or [macOS](https://github.com/reclan/ContainerViewer/blob/v0.1.15/packaging/macos/README.md)
+- [Platform adapters](https://github.com/reclan/ContainerViewer/blob/v0.1.15/docs/providers.md) · [Known issues](https://github.com/reclan/ContainerViewer/blob/v0.1.15/docs/technical-debt.md)
 
 ## License
 
-Copyright © 2026 ContainerViewer contributors. [GNU GPL v3 only](LICENSE) · [Source for 0.1.14](https://github.com/reclan/ContainerViewer/tree/v0.1.14)
+Copyright © 2026 ContainerViewer contributors. [GNU GPL v3 only](LICENSE) · [Source for 0.1.15](https://github.com/reclan/ContainerViewer/tree/v0.1.15)
 
-[Inter](https://github.com/reclan/ContainerViewer/blob/v0.1.14/ui/fonts/Inter-OFL.txt), [JetBrains Mono](https://github.com/reclan/ContainerViewer/blob/v0.1.14/ui/fonts/JetBrainsMono-OFL.txt), [Lucide](https://github.com/reclan/ContainerViewer/blob/v0.1.14/ui/icons/LICENSE) and [winit](https://github.com/reclan/ContainerViewer/blob/v0.1.14/vendor/winit/LICENSE) have separate licenses.
+[Inter](https://github.com/reclan/ContainerViewer/blob/v0.1.15/ui/fonts/Inter-OFL.txt), [JetBrains Mono](https://github.com/reclan/ContainerViewer/blob/v0.1.15/ui/fonts/JetBrainsMono-OFL.txt), [Lucide](https://github.com/reclan/ContainerViewer/blob/v0.1.15/ui/icons/LICENSE) and [winit](https://github.com/reclan/ContainerViewer/blob/v0.1.15/vendor/winit/LICENSE) have separate licenses.

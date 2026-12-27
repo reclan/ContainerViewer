@@ -243,7 +243,7 @@ export component Inspector inherits Rectangle {
                     icon: @image-url("icons/folder-open.svg"); tip: "List files in this directory";
                     clicked => { View.action("dir", View.folder); }
                 }
-                if View.tab == "Logs" && View.page == 0 && !LogState.tools && (View.interval > 0 || LogState.paused || !LogState.tracking): PanelButton {
+                if View.tab == "Logs" && View.page == 0 && !LogState.logging-off && !LogState.tools && (View.interval > 0 || LogState.paused || !LogState.tracking): PanelButton {
                     private property <bool> live: !LogState.paused && LogState.tracking;
                     icon: self.live ? @image-url("icons/pause.svg") : LogState.paused ? @image-url("icons/play.svg") : @image-url("icons/chevron-down.svg");
                     tip: self.live ? "Pause logs" : LogState.paused ? "Resume logs" : "Jump to latest";
@@ -251,7 +251,7 @@ export component Inspector inherits Rectangle {
                     active: !self.live;
                     clicked => { LogState.toggle-pause(); }
                 }
-                if View.tab == "Logs" && View.page == 0: PanelButton {
+                if View.tab == "Logs" && View.page == 0 && !LogState.logging-off: PanelButton {
                     icon: @image-url("icons/filter.svg");
                     tip: LogState.tools ? "Hide log filters" : "Filter and export logs";
                     active: LogState.tools || LogState.filtered;

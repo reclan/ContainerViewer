@@ -25,3 +25,4 @@
 - In Run container, pressing Enter in the image list keeps the current reference until you move to another item. Holding Enter in a single-line form no longer resubmits it after an error.
 - Disk cleanup blocks Settings until you close the confirmation. At high zoom, the Delete button stays clear of the trash icon in the Builds table.
 - In log display options, Shift+Tab starts at the last option. Clicking anywhere on a checkbox row toggles it.
+- When logging is disabled, the container inspector hides log controls so the explanation fits even at 150% zoom.
