@@ -1,29 +1,25 @@
 import { ListView, ScrollView, Spinner } from "std-widgets.slint";
 import { Theme } from "theme.slint";
 import { View } from "state.slint";
-import { Button, Label, Glyph, Field } from "controls.slint";
+import { Button, Label, Field } from "controls.slint";
+import { PanelSurface, PanelHeader, PanelFooter, PanelButton } from "panels.slint";
 
-component Caption inherits HorizontalLayout {
-    in property <string> label;
-    in property <string> note;
-    spacing: 8px;
-    height: 18px;
-    Label { text: root.label; font-weight: 600; horizontal-stretch: 1; }
-    if root.note != "": Label { text: root.note; color: Theme.muted; font-size: 12px; horizontal-alignment: right; }
+component FieldLabel inherits Label {
+    width: 108px; font-size: 12px;
 }
 
-component InputRow inherits VerticalLayout {
+component InputRow inherits HorizontalLayout {
     in-out property <string> value;
     in property <string> label;
-    in property <string> note;
     in property <string> hint;
+    out property <bool> has-focus: editor.has-focus;
     callback accepted;
     forward-focus: editor;
-    spacing: 6px;
-    height: 60px;
-    Caption { label: root.label; note: root.note; }
+    spacing: 8px;
+    height: 25px;
+    FieldLabel { text: root.label; }
     editor := Field {
-        hint: root.hint;
+        compact: true; label: root.label; hint: root.hint;
         value <=> root.value;
         accepted => { root.accepted(); }
     }
@@ -33,8 +29,8 @@ component InputRow inherits VerticalLayout {
 component Message inherits ScrollView {
     in property <string> message;
     in property <color> ink: Theme.muted;
-    in property <length> limit: 115px;
-    height: min(self.limit, max(20px, body.preferred-height + 2px));
+    in property <length> limit: 90px;
+    height: min(self.limit, max(17px, body.preferred-height + 2px));
     content-height: body.preferred-height;
     content-width: self.visible-width;
     body := TextInput {
@@ -45,59 +41,80 @@ component Message inherits ScrollView {
         read-only: true;
         single-line: false;
         wrap: word-wrap;
-        font-size: 13px;
+        font-size: 12px;
         color: root.ink;
     }
 }
 
-component ImageChoice inherits VerticalLayout {
+component ImageChoice inherits HorizontalLayout {
     in property <length> window-height;
-    private property <length> option-space: root.window-height - root.absolute-position.y - root.height - 22px;
-    height: 60px;
-    spacing: 6px;
-    init => { image-field.focus(); }
-    Caption { label: "Image"; }
-    HorizontalLayout {
-        spacing: 6px;
-        image-field := Field { value <=> View.input; hint: "nginx:alpine"; horizontal-stretch: 1; }
-        if View.choices.length > 0: Button {
-            width: 36px;
-            icon: @image-url("icons/chevron-down.svg");
-            tip: "Select a local image";
-            clicked => { options.show(); }
+    private property <length> option-space: root.window-height - root.absolute-position.y - root.height - 14px;
+    out property <bool> has-focus: image-field.has-focus;
+    forward-focus: image-field;
+    height: 25px;
+    spacing: 8px;
+    FieldLabel { text: "Image"; }
+    FocusScope {
+        horizontal-stretch: 1;
+        focus-on-click: false;
+        capture-key-pressed(e) => {
+            if e.text == Key.DownArrow { root.open(); return accept; }
+            reject
+        }
+        image-field := Field {
+            compact: true; label: "Image"; hint: "nginx:alpine";
+            value <=> View.input;
         }
     }
+    if View.choices.length > 0: Button {
+        width: 25px; height: 25px; size: 13px; inset: 5px; border-radius: 4px;
+        icon: @image-url("icons/chevron-down.svg");
+        tip: "Select a local image · ↓";
+        clicked => { root.open(); }
+    }
+    function open() {
+        if View.choices.length > 0 { image-field.focus(); options.show(); }
+    }
+    function choose(index: int) {
+        if index >= 0 && index < View.choices.length { View.input = View.choices[index]; }
+        options.close();
+    }
     options := PopupWindow {
-        y: root.height + 4px;
-        width: max(root.width, 460px);
-        height: min(7, View.choices.length, max(2, floor(root.option-space / 36px))) * 36px + 10px;
+        x: root.width - self.width;
+        y: root.height + 3px;
+        width: root.width - 116px;
+        height: min(7, View.choices.length, max(1, floor(root.option-space / 25px))) * 25px + 8px;
         close-policy: close-on-click-outside;
         Rectangle {
-            background: Theme.panel;
-            border-width: 1px; border-color: Theme.line;
-            border-radius: 7px;
-            ListView {
-                x: 5px; y: 5px;
-                width: parent.width - 10px;
-                height: parent.height - 10px;
-                for image-ref in View.choices: Rectangle {
-                    width: parent.width;
-                    height: 36px;
-                    border-radius: 4px;
-                    background: image-ref == View.input ? Theme.tint : hit.has-hover ? Theme.soft : transparent;
-                    accessible-role: button;
-                    accessible-label: image-ref;
-                    accessible-action-default => { hit.clicked(); }
-                    Label {
-                        x: 10px;
-                        width: parent.width - 26px;
-                        text: image-ref;
-                        color: image-ref == View.input ? Theme.accent : Theme.text;
-                        Tooltip { text: @markdown("\{image-ref}"); }
+            background: Theme.panel; border-color: Theme.strong; border-width: 1px; border-radius: 4px;
+            keys := FocusScope {
+                // Enter without navigation keeps an existing image or a typed reference.
+                private property <int> cursor: View.input == "" ? 0 : -1;
+                init => { self.focus(); }
+                key-pressed(e) => {
+                    if e.text == Key.Escape { options.close(); return accept; }
+                    if e.text == Key.Return { root.choose(self.cursor); return accept; }
+                    if e.text == Key.DownArrow || e.text == Key.UpArrow {
+                        self.cursor = clamp(self.cursor + (e.text == Key.DownArrow ? 1 : -1), 0, max(0, View.choices.length - 1));
+                        list.ensure-row-visible(self.cursor, instant);
                     }
-                    hit := TouchArea {
-                        mouse-cursor: pointer;
-                        clicked => { View.input = image-ref; options.close(); }
+                    accept
+                }
+                list := ListView {
+                    x: 4px; y: 4px; width: parent.width - 8px; height: parent.height - 8px;
+                    for image-ref[i] in View.choices: Rectangle {
+                        width: parent.width; height: 25px; border-radius: 3px;
+                        background: hit.has-hover ? Theme.hover
+                            : (keys.cursor < 0 ? image-ref == View.input : keys.cursor == i) ? Theme.wash : transparent;
+                        accessible-role: button; accessible-label: image-ref;
+                        accessible-action-default => { hit.clicked(); }
+                        Label {
+                            x: 6px; width: parent.width - 18px;
+                            text: image-ref; font-size: 11.5px;
+                            color: image-ref == View.input ? Theme.accent : Theme.text;
+                            Tooltip { text: @markdown("\{image-ref}"); }
+                        }
+                        hit := TouchArea { clicked => { root.choose(i); } }
                     }
                 }
             }
@@ -106,23 +123,24 @@ component ImageChoice inherits VerticalLayout {
 }
 
 component EnvironmentField inherits Rectangle {
-    height: 72px;
-    border-radius: 5px;
+    height: 57px;
+    border-radius: 4px;
     border-width: 1px;
     border-color: env-text.has-focus ? Theme.accent : Theme.line;
-    background: Theme.panel;
+    background: Theme.input;
     forward-focus: env-text;
+    out property <bool> has-focus: env-text.has-focus;
     if View.env == "": Text {
-        x: 12px; y: 9px;
+        x: 8px; y: 5px;
         text: "APP_ENV=production\nLOG_LEVEL=info";
         color: Theme.muted;
         font-family: Theme.mono;
-        font-size: 12px;
+        font-size: 11.5px;
     }
     scroll := ScrollView {
-        x: 12px; y: 9px;
-        width: root.width - 20px;
-        height: root.height - 18px;
+        x: 8px; y: 5px;
+        width: root.width - 12px;
+        height: root.height - 10px;
         content-height: max(self.visible-height, env-text.preferred-height);
         content-width: self.visible-width;
         env-text := TextInput {
@@ -133,7 +151,7 @@ component EnvironmentField inherits Rectangle {
             text <=> View.env;
             accessible-label: "Environment variables";
             color: Theme.text;
-            font-size: 12px;
+            font-size: 11.5px;
             font-family: Theme.mono;
             vertical-alignment: top;
             wrap: word-wrap;
@@ -149,191 +167,194 @@ component EnvironmentField inherits Rectangle {
     }
 }
 
-component RunForm inherits VerticalLayout {
-    in property <length> window-height;
-    private property <bool> compact: root.width < 580px;
-    spacing: 13px;
-    HorizontalLayout {
-        spacing: root.compact ? 10px : 16px;
-        ImageChoice {
-            horizontal-stretch: root.compact ? 2.5 : 3; min-width: 0; preferred-width: 0px;
-            window-height: root.window-height;
+component OperationPanel inherits FocusScope {
+    in property <string> title;
+    in property <length> panel-width: 416px;
+    in property <bool> deleting;
+    in property <bool> needs-target;
+    in property <bool> needs-input;
+    private property <bool> ready: !View.busy && (!root.needs-target || View.target != "")
+        && (!root.needs-input || View.input != "");
+
+    function close() {
+        if !View.busy { View.env = ""; View.dialog = ""; }
+    }
+    public function submit() {
+        if root.ready { View.submit(); }
+    }
+
+    // Let each form define its input order. Keep Tab inside the panel.
+    callback tab-inputs(bool);
+    tab-inputs(back) => { root.focus-footer(back); }
+    public function focus-footer(back: bool) {
+        if back && root.ready { confirm.focus(); }
+        else { cancel.focus(); }
+    }
+    callback initial-focus;
+    initial-focus => { self.focus(); }
+    init => { root.initial-focus(); }
+    capture-key-pressed(e) => {
+        if View.busy { return accept; }
+        if e.text == Key.Escape { root.close(); return accept; }
+        if e.text == Key.Return && e.repeat && View.dialog != "run" { return accept; }
+        if e.text == Key.Tab || e.text == Key.Backtab {
+            let back = e.modifiers.shift || e.text == Key.Backtab;
+            if back && confirm.has-focus { cancel.focus(); }
+            else if !back && cancel.has-focus && root.ready { confirm.focus(); }
+            else { root.tab-inputs(back); }
+            return accept;
         }
-        InputRow {
-            horizontal-stretch: 2; min-width: 0; preferred-width: 0px;
-            label: "Container name"; hint: "Generated by Docker";
-            value <=> View.name;
+        if e.modifiers.control && e.text == Key.Return {
+            if !root.deleting && !e.repeat { root.submit(); }
+            return accept;
         }
+        reject
+    }
+    TouchArea { scroll-event(_) => { accept } }
+    PanelSurface {
+        // Keep Delete clear of the table's trash icon on a second click.
+        width: min(root.width - (root.deleting ? 96px : 24px), root.panel-width);
+        height: min(root.height - 20px, sheet.preferred-height);
+        accessible-role: form; accessible-label: root.title;
+        sheet := VerticalLayout {
+            padding: 1px;
+            PanelHeader { title: root.title; busy: View.busy; close => { root.close(); } }
+            Rectangle { height: 1px; background: Theme.line; }
+            scroll := ScrollView {
+                min-height: 0px;
+                preferred-height: body.preferred-height;
+                content-width: self.visible-width;
+                content-height: body.preferred-height;
+                horizontal-scrollbar-policy: always-off;
+                changed content-height => {
+                    if View.reason != "" { self.content-y = min(0px, self.visible-height - self.content-height); }
+                }
+                body := VerticalLayout {
+                    x: 0; y: 0; width: scroll.visible-width; height: self.preferred-height;
+                    padding: 12px; spacing: 8px;
+                    if View.prompt != "": Message {
+                        message: View.prompt;
+                        limit: root.deleting ? 200px : 90px;
+                        ink: root.deleting ? Theme.text : Theme.muted;
+                    }
+                    @children
+                    if View.reason != "": Message {
+                        message: View.reason; ink: Theme.red;
+                        limit: View.dialog == "run" ? 44px : 90px;
+                        accessible-role: text; accessible-label: View.reason;
+                        accessible-live-region: assertive;
+                    }
+                }
+            }
+            Rectangle { height: 1px; background: Theme.line; }
+            PanelFooter {
+                if View.busy: Spinner { width: 14px; height: 14px; }
+                if View.busy: Label { text: "Working…"; color: Theme.muted; font-size: 11.5px; }
+                Rectangle { horizontal-stretch: 1; }
+                cancel := PanelButton { label: "Cancel"; enabled: !View.busy; clicked => { root.close(); } }
+                confirm := PanelButton {
+                    label: View.confirm; primary: true; danger: root.deleting;
+                    enabled: root.ready; clicked => { root.submit(); }
+                }
+            }
+        }
+        if View.busy: TouchArea { mouse-cursor: wait; }
+    }
+}
+
+component RunPanel inherits OperationPanel {
+    title: "Run container";
+    needs-input: true;
+    panel-width: 466px;
+    initial-focus => { image-choice.focus(); }
+    tab-inputs(back) => {
+        if back {
+            if command.has-focus { env.focus(); }
+            else if env.has-focus { mounts.focus(); }
+            else if mounts.has-focus { ports.focus(); }
+            else if ports.has-focus { name.focus(); }
+            else if name.has-focus { image-choice.focus(); }
+            else if image-choice.has-focus { root.focus-footer(true); }
+            else { command.focus(); }
+        } else {
+            if image-choice.has-focus { name.focus(); }
+            else if name.has-focus { ports.focus(); }
+            else if ports.has-focus { mounts.focus(); }
+            else if mounts.has-focus { env.focus(); }
+            else if env.has-focus { command.focus(); }
+            else if command.has-focus { root.focus-footer(false); }
+            else { image-choice.focus(); }
+        }
+    }
+    image-choice := ImageChoice { window-height: root.height; }
+    name := InputRow {
+        label: "Container name"; hint: "Generated by Docker";
+        value <=> View.name;
+    }
+    ports := InputRow {
+        label: "Ports"; hint: "Host → container   8080:80, 3000:3000/udp";
+        value <=> View.ports;
+    }
+    mounts := InputRow {
+        label: "Volumes"; hint: "Name → path   volume:/data:ro, docs:/docs";
+        value <=> View.mounts;
     }
     HorizontalLayout {
-        spacing: root.compact ? 10px : 16px;
-        InputRow {
-            horizontal-stretch: 1; min-width: 0; preferred-width: 0px;
-            label: "Ports"; note: "Host → container";
-            hint: "8080:80, 3000:3000/udp";
-            value <=> View.ports;
+        spacing: 8px; height: 57px;
+        VerticalLayout {
+            width: 108px;
+            FieldLabel { height: 25px; text: "Environment"; }
+            Label { height: 16px; text: "KEY=value per line"; font-size: 10.5px; color: Theme.muted; }
+            Rectangle {}
         }
-        InputRow {
-            horizontal-stretch: 1; min-width: 0; preferred-width: 0px;
-            label: "Volumes"; note: "Name → mount path";
-            hint: "volume:/data:ro, docs:/docs";
-            value <=> View.mounts;
-        }
+        env := EnvironmentField {}
     }
-    VerticalLayout {
-        spacing: 6px;
-        Caption { label: "Environment variables"; note: "One KEY=value per line"; }
-        EnvironmentField {}
-    }
-    InputRow {
-        label: "Command"; note: "Optional override";
-        hint: "Use the image default";
+    command := InputRow {
+        label: "Command"; hint: "Use the image default";
         value <=> View.command;
     }
 }
 
+component FileRow inherits HorizontalLayout {
+    in property <string> label;
+    in property <string> path;
+    spacing: 8px;
+    FieldLabel { text: root.label; vertical-alignment: top; }
+    Message { message: root.path; ink: Theme.text; limit: 74px; }
+}
+
 export component Modal inherits Rectangle {
-    private property <bool> short: root.height < 500px;
-    private property <length> inset: root.width < 600px ? 15px : 21px;
-    private property <bool> deleting: View.dialog == "delete";
-    private property <bool> run: View.dialog == "run";
-    private property <bool> working: View.busy;
     private property <bool> building: View.dialog == "build";
-    private property <bool> exporting: View.dialog == "export";
     private property <bool> cloning: View.dialog == "clone";
-    private property <bool> ready: !root.working
-        && (!(root.building || root.exporting) || View.target != "")
-        && (root.deleting || root.building || View.input != "");
-    private property <string> title: root.deleting ? "Confirm deletion"
-        : root.run ? "Run container" : View.dialog == "pull" ? "Pull image"
-        : root.exporting ? (View.page == 3 ? "Export volume" : View.page == 1 ? "Export image" : "Export")
-        : root.building ? "Build image" : root.cloning ? "Clone volume"
-        : View.dialog == "tag" ? "Tag image" : "Create volume";
-
-    function close() {
-        if !root.working { View.env = ""; View.dialog = ""; }
+    private property <bool> tagging: View.dialog == "tag";
+    private property <bool> creating: View.dialog == "create";
+    if View.dialog == "run": RunPanel {}
+    if View.dialog == "delete": OperationPanel {
+        title: "Confirm deletion"; deleting: true;
+        panel-width: View.page == 4 ? 540px : 438px;
     }
-    function submit() {
-        if !root.ready { return; }
-        View.submit();
+    if View.dialog == "export": OperationPanel {
+        title: View.page == 3 ? "Export volume" : "Export image";
+        needs-target: true; needs-input: true;
+        FileRow { label: "Destination file"; path: View.input; }
     }
-
-    background: #07132a66;
-    accessible-role: form;
-    accessible-label: root.title;
-    TouchArea { scroll-event(_) => { accept } }
-    FocusScope {
-        init => { if root.deleting || root.exporting { self.focus(); } }
-        capture-key-pressed(e) => {
-            if e.text == Key.Escape { root.close(); return accept; }
-            if root.working { return accept; }
-            if e.modifiers.control && e.text == Key.Return && !root.deleting { root.submit(); return accept; }
-            reject
+    if root.building || root.cloning || root.tagging || root.creating || View.dialog == "pull": form := OperationPanel {
+        title: root.building ? "Build image" : root.cloning ? "Clone volume"
+            : root.tagging ? "Tag image" : root.creating ? "Create volume" : "Pull image";
+        needs-target: root.building;
+        needs-input: !root.building;
+        initial-focus => { field.focus(); }
+        tab-inputs(back) => {
+            if field.has-focus { self.focus-footer(back); } else { field.focus(); }
         }
-        Rectangle {
-            width: min(root.width - (root.width < 600px ? 24px : 44px),
-                root.run || (root.deleting && View.page == 4) ? 704px : 500px);
-            height: min(root.height - 20px, 615px, sheet.preferred-height + 2px);
-            border-radius: 12px;
-            border-color: Theme.line;
-            border-width: 1px;
-            background: Theme.panel;
-            drop-shadow-blur: 28px;
-            drop-shadow-offset-y: 10px;
-            drop-shadow-color: #04112435;
-            sheet := VerticalLayout {
-                padding: 1px;
-                HorizontalLayout {
-                    height: root.short ? 48px : 60px;
-                    padding-left: root.inset; padding-right: root.inset - 7px;
-                    cross-axis-alignment: center;
-                    spacing: 11px;
-                    Glyph {
-                        size: 20px;
-                        colorize: root.deleting ? Theme.red : Theme.accent;
-                        source: root.deleting ? @image-url("icons/trash-2.svg")
-                            : root.run ? @image-url("icons/play.svg")
-                            : root.building ? @image-url("icons/hammer.svg")
-                            : root.cloning ? @image-url("icons/copy.svg")
-                            : root.exporting ? @image-url("icons/save.svg")
-                            : View.dialog == "create" ? @image-url("icons/database.svg")
-                            : View.dialog == "tag" ? @image-url("icons/tag.svg")
-                            : @image-url("icons/download.svg");
-                    }
-                    Label { text: root.title; font-size: 18px; font-weight: 680; horizontal-stretch: 1; }
-                    Button {
-                        flat: true; icon: @image-url("icons/x.svg"); tip: "Close";
-                        enabled: !root.working; clicked => { root.close(); }
-                    }
-                }
-                Rectangle { height: 1px; background: Theme.line; }
-                scroll := ScrollView {
-                    min-height: 0px;
-                    preferred-height: body.preferred-height;
-                    content-width: self.visible-width;
-                    content-height: body.preferred-height;
-                    horizontal-scrollbar-policy: always-off;
-                    changed content-height => {
-                        if View.reason != "" { self.content-y = min(0px, self.visible-height - self.content-height); }
-                    }
-                    body := VerticalLayout {
-                        x: 0; y: 0; width: scroll.visible-width; height: self.preferred-height;
-                        padding: root.inset; padding-top: root.short ? 12px : 17px;
-                        padding-bottom: root.short ? 12px : 19px; spacing: 13px;
-                        if View.prompt != "": Message {
-                            message: View.prompt;
-                            limit: root.run ? 38px : root.deleting ? 210px : 100px;
-                            ink: root.deleting ? Theme.text : Theme.muted;
-                        }
-                        if root.run: RunForm { window-height: root.height; }
-                        if root.building || root.exporting: VerticalLayout {
-                            spacing: 6px;
-                            Caption { label: root.building ? "Build context" : "Destination file"; }
-                            Message {
-                                message: root.building ? View.target : View.input;
-                                ink: Theme.text;
-                                limit: 90px;
-                            }
-                        }
-                        if !root.run && !root.deleting && !root.exporting: InputRow {
-                            init => { self.focus(); }
-                            label: root.cloning ? "New volume name" : root.building ? "Image tag"
-                                : View.dialog == "create" ? "Volume name" : View.dialog == "tag" ? "New image tag" : "Image reference";
-                            note: root.building ? "Optional" : "";
-                            hint: root.cloning ? "app-data-copy" : View.dialog == "create" ? "app-data"
-                                : View.dialog == "tag" || root.building ? "my-app:latest" : "nginx:alpine";
-                            value <=> View.input;
-                            accepted => { root.submit(); }
-                        }
-                        if View.reason != "": Message {
-                            message: View.reason;
-                            ink: Theme.red;
-                            limit: root.run ? 48px : 92px;
-                            accessible-role: text; accessible-label: View.reason;
-                            accessible-live-region: assertive;
-                        }
-                    }
-                }
-                Rectangle { height: 1px; background: Theme.line; }
-                HorizontalLayout {
-                    height: root.short ? 54px : 68px;
-                    padding-left: root.inset; padding-right: root.inset;
-                    spacing: 9px;
-                    cross-axis-alignment: center;
-                    if root.working: Spinner { width: 18px; height: 18px; }
-                    if root.working: Label { text: "Working…"; color: Theme.muted; }
-                    Rectangle { horizontal-stretch: 1; }
-                    Button { label: "Cancel"; enabled: !root.working; clicked => { root.close(); } }
-                    Button {
-                        label: View.confirm;
-                        primary: true;
-                        danger: root.deleting;
-                        enabled: root.ready;
-                        clicked => { root.submit(); }
-                    }
-                }
-            }
-            if root.working: TouchArea { mouse-cursor: wait; }
+        if root.building: FileRow { label: "Build context"; path: View.target; }
+        field := InputRow {
+            label: root.cloning ? "New volume name" : root.building ? "Image tag"
+                : root.creating ? "Volume name" : root.tagging ? "New image tag" : "Image reference";
+            hint: root.cloning ? "app-data-copy" : root.creating ? "app-data"
+                : root.tagging ? "my-app:latest" : root.building ? "Optional, e.g. my-app:latest" : "nginx:alpine";
+            value <=> View.input;
+            accepted => { form.submit(); }
         }
     }
 }

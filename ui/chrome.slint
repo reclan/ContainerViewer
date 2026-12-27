@@ -63,6 +63,7 @@ component Meter inherits VerticalLayout {
 
 component SettingsButton inherits Button {
     flat: true; icon: @image-url("icons/settings.svg"); tip: "Settings";
+    enabled: DiskState.stage == 0;
     active: View.dialog == "settings";
     clicked => { if View.dialog == "" { View.dialog = "settings"; } }
 }

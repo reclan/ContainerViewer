@@ -1,0 +1,97 @@
+import { Theme } from "theme.slint";
+import { Button, Check, Label } from "controls.slint";
+
+export component PanelSurface inherits Rectangle {
+    background: Theme.panel;
+    border-width: 1px; border-color: Theme.line; border-radius: 5px;
+    drop-shadow-color: Theme.dark ? #0009 : #10192830;
+    drop-shadow-blur: 14px; drop-shadow-offset-y: 3px;
+    // Leave clicks in the margins here, away from the outside-click handler.
+    TouchArea {}
+    @children
+}
+
+export component PanelRow inherits HorizontalLayout {
+    height: 32px;
+    padding-left: 12px; padding-right: 12px;
+    cross-axis-alignment: center;
+    spacing: 8px;
+}
+
+export component PanelHeader inherits PanelRow {
+    in property <string> title;
+    in property <bool> busy;
+    callback close;
+    padding-right: 5px;
+    Label { text: root.title; font-weight: 600; font-size: 12.5px; horizontal-stretch: 1; }
+    Button {
+        flat: true; icon: @image-url("icons/x.svg"); tip: "Close · Esc";
+        width: 22px; height: 22px; size: 13px; inset: 4px;
+        enabled: !root.busy;
+        clicked => { root.close(); }
+    }
+}
+
+export component PanelToggle inherits FocusScope {
+    in property <string> label;
+    in property <bool> checked;
+    in property <length> inset: 12px;
+    callback toggle;
+    height: 32px;
+    accessible-role: checkbox;
+    accessible-label: root.label;
+    accessible-enabled: root.enabled;
+    accessible-checkable: true;
+    accessible-checked: root.checked;
+    accessible-action-default => { root.activate(); }
+
+    function activate() {
+        if root.enabled { root.focus(); root.toggle(); }
+    }
+    key-pressed(e) => {
+        if e.text == Key.Return || e.text == Key.Space {
+            if !e.repeat { root.activate(); }
+            return accept;
+        }
+        reject
+    }
+    PanelRow {
+        height: root.height;
+        padding-left: root.inset; padding-right: root.inset;
+        Label {
+            text: root.label; font-size: 12px; horizontal-stretch: 1;
+            color: root.has-focus || hit.has-hover ? Theme.accent : Theme.text;
+            accessible-role: none;
+        }
+        Check {
+            checked: root.checked; accessible-role: none;
+        }
+    }
+    hit := TouchArea { enabled: root.enabled; clicked => { root.activate(); } }
+}
+
+export component PanelFooter inherits PanelRow {
+    height: 42px; spacing: 6px;
+}
+
+export component PanelButton inherits Button {
+    min-width: 64px; height: 25px;
+    border-radius: 4px; inset: 8px; label-size: 11.5px;
+    forward-focus: keys;
+    out property <bool> has-focus: keys.has-focus;
+    border-color: keys.has-focus ? (root.primary ? white : Theme.accent) : Theme.line;
+    border-width: keys.has-focus || !root.primary ? 1px : 0px;
+    accessible-enabled: root.enabled;
+    keys := FocusScope {
+        // The inherited Button handles pointer input, including the first press.
+        focus-on-click: false;
+        key-pressed(e) => {
+            if e.text == Key.Return || e.text == Key.Space {
+                if root.enabled && !e.repeat && !e.modifiers.control && !e.modifiers.alt
+                        && !e.modifiers.meta && !e.modifiers.shift { root.clicked(); }
+                return accept;
+            }
+            reject
+        }
+    }
+}

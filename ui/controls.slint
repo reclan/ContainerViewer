@@ -75,25 +75,28 @@ export component Field inherits Rectangle {
     in-out property <string> value;
     in property <string> hint;
     in property <bool> search;
+    in property <bool> compact;
+    in property <string> label: hint;
+    out property <bool> has-focus: input.has-focus;
     callback edited;
     callback accepted;
     forward-focus: input;
-    height: 36px; background: Theme.panel;
+    height: compact ? 25px : 36px; background: compact ? Theme.input : Theme.panel;
     border-width: 1px; border-color: input.has-focus ? Theme.accent : Theme.line;
-    border-radius: 5px; clip: true;
+    border-radius: compact ? 4px : 5px; clip: true;
     HorizontalLayout { cross-axis-alignment: center;
-        padding-left: 12px; padding-right: 9px; spacing: 9px;
+        padding-left: root.compact ? 8px : 12px; padding-right: root.compact ? 8px : 9px; spacing: 9px;
         if root.search: Glyph { source: @image-url("icons/search.svg"); size: 16px; }
         Rectangle {
             clip: true;
-            if root.value == "": Label { x: 0; width: 100%; color: Theme.muted; text: root.hint; }
+            if root.value == "": Label { x: 0; width: 100%; color: Theme.muted; text: root.hint; font-size: input.font-size; }
             input := TextInput {
                 width: 100%; height: 100%; text <=> root.value; color: Theme.text;
-                font-size: 13px; single-line: true; vertical-alignment: center;
+                font-size: root.compact ? 11.5px : 13px; single-line: true; vertical-alignment: center;
                 selection-background-color: Theme.accent;
                 edited => { root.edited(); }
                 accepted => { root.accepted(); }
-                accessible-label: root.hint;
+                accessible-label: root.label;
             }
         }
         if root.search && root.value != "": Button {
