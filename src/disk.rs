@@ -476,7 +476,7 @@ fn prune(ui: &AppWindow, app: &State) {
             state.set_message(message.into());
             // The user may have navigated to another list during cleanup.
             // Replace any in-flight pre-cleanup read of the currently visible page.
-            crate::refresh(ui, &app, true);
+            crate::refresh(ui, &app, crate::Refresh::Reload);
         },
     );
 }
